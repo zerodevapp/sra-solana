@@ -118,7 +118,7 @@ The authorization column is the single most important thing to verify against th
 
 | Instruction | Who may call | Enforced checks |
 | --- | --- | --- |
-| `create_route` | Owner (signs) | `route_config_hash` recomputed and matched; action config validated (bounds; combined SplTransfer + VerifiedCpi bps must sum to exactly 100%; VerifiedCpi structure; oracle min-out refused); adapter/executor lists distinct and bounded. |
+| `create_route` | Owner (signs) | `route_config_hash` recomputed and matched; action config validated (bounds, including at most two `VerifiedCpi` and 51 template slots across them; combined SplTransfer + VerifiedCpi bps must sum to exactly 100%; VerifiedCpi structure; oracle min-out refused); adapter/executor lists distinct and bounded. |
 | `manage_route` | Owner (signs, `has_one`) | Mutates only `paused` / adapters / executors. |
 | `finalize_fill` | **Permissionless** (caller pays rent) | `!paused`; `verified_fill` owner ∈ `allowed_adapters`; PDA pin `["verified_fill", adapter, fill_id]`; full field re-validation; `FillReceipt` `init` (replay-once). |
 | `execute_actions` | **Permissionless**, but executor must be in `allowed_executors` | `!paused`; receipt status `Finalized`; per-action account/ATA pinning; VerifiedCpi program loader-owned + executable + pinned; signed-quote verification. |
@@ -289,6 +289,7 @@ Flagged proactively so they are not mistaken for findings. Some are deliberate S
 - **CPI depth.** Solana's ~4–5 level CPI stack is a hard ceiling; deep swap routes plus token-hook accounts can exhaust it.
 - **Closed fill-status fallback trust.** Across permits the recorded relayer to close a `FillStatusAccount` after its deadline. Once closed, current account state cannot prove the historical fill, so `verify_across_fill_after_close` deliberately substitutes the affected route owner's signature. The fallback is unavailable before the deadline or while any live/nonempty status account exists, remains bound to the canonical relay hash and route, accepts only relays whose slow-fill window was empty, and creates the ordinary non-closeable `VerifiedFill`. This trust downgrade is scoped to the owner's own route and cannot move funds directly or bypass `finalize_fill`.
 - **ALT-mandatory source tx.** The source transaction requires an Address Lookup Table to fit the packet size (CI-enforced).
+- **Route execution budget.** `create_route` refuses more than two `VerifiedCpi` actions, or more than 51 template slots across them: each `VerifiedCpi`'s ed25519 quote instruction and runtime data cannot be compressed by an Address Lookup Table, and the single atomic `execute_actions` transaction must fit the packet (CI-measured with 128 bytes of runtime data per action).
 
 ---
 

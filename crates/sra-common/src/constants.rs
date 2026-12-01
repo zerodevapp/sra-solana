@@ -23,6 +23,22 @@ pub const MAX_ACTION_IDXS: usize = 4;
 /// new dynamic-CPI template.
 pub const MAX_TEMPLATE_SLOTS: usize = 32;
 
+// Route execution budget. An address lookup table compresses account addresses
+// but not a `VerifiedCpi`'s ed25519 quote instruction or runtime entry, so the
+// two caps below keep every admitted route's `execute_actions` or `retry_actions`
+// transaction within the 1,232-byte packet when one key signs and pays, one
+// lookup table holds every non-signer account, only the compute-unit-limit
+// request rides alongside, each `VerifiedCpi` has its own program and at most
+// 128 bytes of runtime data, and every slot is a distinct account. Under that
+// reserve a third `VerifiedCpi` misses even with the smallest templates; fewer
+// leave room for larger runtime data. `tests/dest_tx_size.rs` measures the shapes.
+
+/// Max `VerifiedCpi` actions per route.
+pub const MAX_VERIFIED_CPI_ACTIONS: usize = 2;
+
+/// Max template slots summed over a route's `VerifiedCpi`s.
+pub const MAX_ROUTE_TEMPLATE_SLOTS: usize = 51;
+
 /// Basis points denominator (100% = 10,000 bps).
 /// Matches EVM `BPS_DENOMINATOR` in Constants.sol.
 pub const BPS_DENOMINATOR: u16 = 10_000;

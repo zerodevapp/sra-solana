@@ -8,7 +8,10 @@
 
 use anchor_lang::prelude::*;
 
-use crate::constants::{BPS_DENOMINATOR, MAX_ACTION_IDXS, MAX_TEMPLATE_SLOTS};
+use crate::constants::{
+    BPS_DENOMINATOR, MAX_ACTION_IDXS, MAX_ROUTE_TEMPLATE_SLOTS, MAX_TEMPLATE_SLOTS,
+    MAX_VERIFIED_CPI_ACTIONS,
+};
 use crate::errors::SraError;
 use crate::types::SolanaAction;
 
@@ -77,6 +80,8 @@ pub fn validate_action_config(actions: &[SolanaAction]) -> Result<()> {
 
     // u32 sum of ≤ MAX_ACTION_IDXS u16 values cannot overflow.
     let mut total_bps: u32 = 0;
+    let mut verified_cpis = 0;
+    let mut route_template_slots = 0;
     for action in actions {
         match action {
             SolanaAction::SplTransfer {
@@ -98,6 +103,8 @@ pub fn validate_action_config(actions: &[SolanaAction]) -> Result<()> {
                 min_out,
                 ..
             } => {
+                verified_cpis += 1;
+                route_template_slots += account_template.slots.len();
                 require!(
                     *program_id != Pubkey::default()
                         && *input_mint != Pubkey::default()
@@ -137,6 +144,14 @@ pub fn validate_action_config(actions: &[SolanaAction]) -> Result<()> {
     }
 
     require!(
+        verified_cpis <= MAX_VERIFIED_CPI_ACTIONS,
+        SraError::TooManyVerifiedCpiActions
+    );
+    require!(
+        route_template_slots <= MAX_ROUTE_TEMPLATE_SLOTS,
+        SraError::TooManyTemplateSlots
+    );
+    require!(
         total_bps == BPS_DENOMINATOR as u32,
         SraError::InvalidActionBpsSum
     );
@@ -146,7 +161,9 @@ pub fn validate_action_config(actions: &[SolanaAction]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use crate::constants::MAX_TEMPLATE_SLOTS;
+    use crate::constants::{
+        MAX_ROUTE_TEMPLATE_SLOTS, MAX_TEMPLATE_SLOTS, MAX_VERIFIED_CPI_ACTIONS,
+    };
     use crate::errors::SraError;
     use crate::types::{
         validate_action_config, AccountTemplate, FixedRole, MinOut, SlotRole, SolanaAction,
@@ -247,6 +264,21 @@ mod tests {
         assert_eq!(
             validate_action_config(&actions).unwrap_err(),
             SraError::TooManyActionIdxs.into()
+        );
+    }
+
+    #[test]
+    fn validate_action_config_two_verified_cpis_accepted() {
+        let actions = vec![verified_cpi_with_bps(5_000), verified_cpi_with_bps(5_000)];
+        assert!(validate_action_config(&actions).is_ok());
+    }
+
+    #[test]
+    fn validate_action_config_too_many_verified_cpis_rejected() {
+        let actions = vec![valid_verified_cpi(); MAX_VERIFIED_CPI_ACTIONS + 1];
+        assert_eq!(
+            validate_action_config(&actions).unwrap_err(),
+            SraError::TooManyVerifiedCpiActions.into()
         );
     }
 
@@ -430,6 +462,31 @@ mod tests {
     fn validate_action_config_verified_cpi_template_at_max_accepted() {
         let action = verified_cpi_with_template(pinned_slots_plus_free(MAX_TEMPLATE_SLOTS - 4));
         assert!(validate_action_config(&[action]).is_ok());
+    }
+
+    fn verified_cpis_with_route_slots(total: usize) -> [SolanaAction; 2] {
+        [MAX_TEMPLATE_SLOTS, total - MAX_TEMPLATE_SLOTS].map(|len| {
+            let mut action = verified_cpi_with_template(pinned_slots_plus_free(len - 4));
+            if let SolanaAction::VerifiedCpi { input_bps, .. } = &mut action {
+                *input_bps = 5_000;
+            }
+            action
+        })
+    }
+
+    #[test]
+    fn validate_action_config_route_template_slots_over_budget_rejected() {
+        let actions = verified_cpis_with_route_slots(MAX_ROUTE_TEMPLATE_SLOTS + 1);
+        assert_eq!(
+            validate_action_config(&actions).unwrap_err(),
+            SraError::TooManyTemplateSlots.into()
+        );
+    }
+
+    #[test]
+    fn validate_action_config_route_template_slots_at_budget_accepted() {
+        let actions = verified_cpis_with_route_slots(MAX_ROUTE_TEMPLATE_SLOTS);
+        assert!(validate_action_config(&actions).is_ok());
     }
 
     #[test]
