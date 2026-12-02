@@ -180,4 +180,7 @@ pub enum SraError {
     // -- Destination: route admission (appended to keep existing error codes stable) --
     #[msg("Route commits more VerifiedCpi actions than one execution transaction can carry")]
     TooManyVerifiedCpiActions,
+
+    #[msg("VerifiedCpi runtime data exceeds the route's aggregate execution byte budget")]
+    RuntimeDataTooLarge,
 }

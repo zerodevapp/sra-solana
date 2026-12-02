@@ -47,11 +47,15 @@ use solana_sdk::{
 };
 use sra_common::{
     constants::{
-        MAX_ACTION_IDXS, MAX_ROUTE_TEMPLATE_SLOTS, MAX_TEMPLATE_SLOTS, MAX_VERIFIED_CPI_ACTIONS,
+        MAX_ACTION_IDXS, MAX_ROUTE_TEMPLATE_SLOTS, MAX_SINGLE_CPI_DATA_BYTES, MAX_TEMPLATE_SLOTS,
+        MAX_TWO_CPI_DATA_BYTES, MAX_VERIFIED_CPI_ACTIONS,
     },
     errors::SraError,
     quote::{action_context_hash, signed_quote_message},
-    types::{validate_action_config, AccountTemplate, FixedRole, MinOut, SlotRole, SolanaAction},
+    types::{
+        validate_action_execution, AccountTemplate, FixedRole, MinOut, SlotRole, SolanaAction,
+        VerifiedCpiRuntime,
+    },
 };
 
 const AMOUNT: u64 = 1_000_000;
@@ -64,11 +68,6 @@ const EXPIRY: i64 = 1_900_000_000;
 // Representative VerifiedCpi quote figures (sized, never executed here).
 const VAULT: u64 = 4_000_000;
 const MIN_OUT: u64 = 2_900_000;
-/// Runtime payload each `VerifiedCpi` is budgeted for at `create_route`: room for
-/// an aggregator route plan, not the few-byte mock-swap payload. It rides as
-/// runtime instruction data, so `validate_action_config` cannot bound it;
-/// `MAX_VERIFIED_CPI_ACTIONS` and `MAX_ROUTE_TEMPLATE_SLOTS` are derived against it.
-const INNER_DATA_LEN: usize = 128;
 /// The four pinned roles `validate_action_config` requires of every template.
 const MIN_TEMPLATE_SLOTS: usize = 4;
 
@@ -183,15 +182,17 @@ fn template(slots: usize) -> AccountTemplate {
 }
 
 /// `execute_actions` over one `VerifiedCpi` per entry of `templates` (its slot
-/// count), each with its own program, `INNER_DATA_LEN` bytes of runtime data and
+/// count), each with its own program, explicit runtime payload length and
 /// its OWN ed25519 signed quote — the quote's context hash folds the action index,
 /// so one quote cannot cover another — plus `spl` `SplTransfer`s, an equal bps
-/// share each. Returns the committed actions and `[ed25519 × n, execute_actions]`.
+/// share each. Returns the actions, runtimes and `[ed25519 × n, execute_actions]`.
 fn execute_actions_shape(
     d: &Dest,
     templates: &[usize],
+    payload_lens: &[usize],
     spl: usize,
-) -> (Vec<SolanaAction>, Vec<Instruction>) {
+) -> (Vec<SolanaAction>, Vec<VerifiedCpiRuntime>, Vec<Instruction>) {
+    assert_eq!(templates.len(), payload_lens.len());
     let actions = templates.len() + spl;
     assert_eq!(BPS_TOTAL as usize % actions, 0, "equal bps shares");
     let bps = BPS_TOTAL / actions as u16;
@@ -216,9 +217,20 @@ fn execute_actions_shape(
             allow_permissioned_output: false,
         });
         // The per-action run: [inner program, then one account per template slot].
+        // Authority and source are shared across actions; destination/output mint
+        // are pinned, not arbitrary writable keys. Keep every Free slot distinct.
+        let scratch_authority = derive_scratch_authority_pda(&d.route).0;
         metas.push(AccountMeta::new_readonly(program_id, false));
-        metas.extend((0..*slots).map(|_| AccountMeta::new(Pubkey::new_unique(), false)));
-        runtimes.push(runtime(vec![0u8; INNER_DATA_LEN], MIN_OUT, EXPIRY));
+        metas.extend([
+            AccountMeta::new_readonly(scratch_authority, false),
+            AccountMeta::new(derive_ata(&scratch_authority, &d.mint), false),
+            AccountMeta::new(derive_ata(&d.owner.pubkey(), &output_mint), false),
+            AccountMeta::new_readonly(output_mint, false),
+        ]);
+        metas.extend(
+            (MIN_TEMPLATE_SLOTS..*slots).map(|_| AccountMeta::new(Pubkey::new_unique(), false)),
+        );
+        runtimes.push(runtime(vec![0u8; payload_lens[i]], MIN_OUT, EXPIRY));
 
         let context_hash = action_context_hash(&d.route, &FILL_ID, i as u8);
         let message =
@@ -238,11 +250,11 @@ fn execute_actions_shape(
         &d.payer.pubkey(),
         &d.route,
         FILL_ID,
-        runtimes,
+        runtimes.clone(),
         &d.mint,
         metas,
     ));
-    (action_config, ixs)
+    (action_config, runtimes, ixs)
 }
 
 // --- verify_across_fill + finalize_fill (action-config-independent floor) ------
@@ -295,7 +307,7 @@ fn dest_owner_fallback_finalize_2ix_fits_with_alt() {
 #[test]
 fn dest_finalize_plus_max_spl_execute_actions_fits_with_alt() {
     let d = dest();
-    let (_, mut ixs) = execute_actions_shape(&d, &[], MAX_ACTION_IDXS);
+    let (_, _, mut ixs) = execute_actions_shape(&d, &[], &[], MAX_ACTION_IDXS);
     ixs.insert(0, finalize_only_ix(&d));
     let alt = representative_lookup_table(&ixs);
     let size = serialized_len(&compile_v0(&[&d.payer], &ixs, &[alt]));
@@ -312,7 +324,8 @@ fn dest_finalize_plus_max_spl_execute_actions_fits_with_alt() {
 #[test]
 fn dest_single_verified_cpi_execute_actions_exceeds_without_alt() {
     let d = dest();
-    let (_, ixs) = execute_actions_shape(&d, &[MAX_TEMPLATE_SLOTS], 0);
+    let (_, _, ixs) =
+        execute_actions_shape(&d, &[MAX_TEMPLATE_SLOTS], &[MAX_SINGLE_CPI_DATA_BYTES], 0);
     let size = serialized_len(&compile_v0(&[&d.payer], &ixs, &[]));
 
     // The Jupiter-scale account list pushes even a single verified swap past the
@@ -325,11 +338,11 @@ fn dest_single_verified_cpi_execute_actions_exceeds_without_alt() {
 }
 
 #[test]
-fn dest_finalize_plus_single_verified_cpi_execute_actions_fits_with_alt() {
+fn dest_finalize_plus_small_single_verified_cpi_execute_actions_fits_with_alt() {
     let d = dest();
     // [ed25519, finalize, execute_actions(1 VerifiedCpi)] — the SDK can batch the
-    // settle and one verified swap; measure whether the combined shape still fits.
-    let (_, mut ixs) = execute_actions_shape(&d, &[MAX_TEMPLATE_SLOTS], 0);
+    // settle and one small verified swap, but this is not the guaranteed envelope.
+    let (_, _, mut ixs) = execute_actions_shape(&d, &[MAX_TEMPLATE_SLOTS], &[128], 0);
     ixs.insert(1, finalize_only_ix(&d));
     let alt = representative_lookup_table(&ixs);
     let size = serialized_len(&compile_v0(&[&d.payer], &ixs, &[alt]));
@@ -343,8 +356,7 @@ fn dest_finalize_plus_single_verified_cpi_execute_actions_fits_with_alt() {
 
 // --- execute_actions: the create_route admission caps -------------------------
 //
-// Pins MAX_VERIFIED_CPI_ACTIONS and MAX_ROUTE_TEMPLATE_SLOTS to the packet limit
-// from both sides; the constants' docs say why a VerifiedCpi is ALT-incompressible.
+// Policy caps deliberately need not equal the largest physically fitting shape.
 
 /// The slot budget as templates; the array length pins the shape to
 /// `MAX_VERIFIED_CPI_ACTIONS`.
@@ -356,21 +368,29 @@ const BUDGET_TEMPLATES: [usize; MAX_VERIFIED_CPI_ACTIONS] = [
 /// `execute_actions_shape` over `templates` with an `SplTransfer` in every
 /// remaining action entry, serialized with the ALT: its admission verdict and
 /// wire size.
-fn admission_and_size(d: &Dest, templates: &[usize]) -> (anchor_lang::Result<()>, usize) {
+fn admission_and_size(
+    d: &Dest,
+    templates: &[usize],
+    payload_lens: &[usize],
+) -> (anchor_lang::Result<()>, usize) {
     let spl = MAX_ACTION_IDXS - templates.len();
-    let (actions, ixs) = execute_actions_shape(d, templates, spl);
+    let (actions, runtimes, ixs) = execute_actions_shape(d, templates, payload_lens, spl);
     let alt = representative_lookup_table(&ixs);
     let size = serialized_len(&compile_v0(&[&d.payer], &ixs, &[alt]));
     println!(
         "dest execute_actions({} VerifiedCpi × {templates:?} slots, {spl} SplTransfer) with ALT: {size} / {PACKET_DATA_SIZE} bytes",
         templates.len()
     );
-    (validate_action_config(&actions), size)
+    (validate_action_execution(&actions, &runtimes), size)
 }
 
 #[test]
 fn dest_route_at_template_slot_budget_fits_with_alt() {
-    let (admitted, size) = admission_and_size(&dest(), &BUDGET_TEMPLATES);
+    let (admitted, size) = admission_and_size(
+        &dest(),
+        &BUDGET_TEMPLATES,
+        &[64, MAX_TWO_CPI_DATA_BYTES - 64],
+    );
     admitted.expect("route at the template-slot budget");
     assert!(
         size <= PACKET_DATA_SIZE,
@@ -379,21 +399,22 @@ fn dest_route_at_template_slot_budget_fits_with_alt() {
 }
 
 #[test]
-fn dest_route_over_template_slot_budget_rejected_and_exceeds_packet_limit() {
+fn dest_route_over_template_slot_budget_rejected_even_when_packet_fits() {
     let mut templates = BUDGET_TEMPLATES;
     templates[0] += 1;
-    let (admitted, size) = admission_and_size(&dest(), &templates);
+    let (admitted, size) = admission_and_size(&dest(), &templates, &[128, 128]);
     assert_eq!(admitted.unwrap_err(), SraError::TooManyTemplateSlots.into());
     assert!(
-        size > PACKET_DATA_SIZE,
-        "one slot over the template-slot budget with ALT is {size} bytes; if this now fits, raise MAX_ROUTE_TEMPLATE_SLOTS",
+        size <= PACKET_DATA_SIZE,
+        "policy leaves deliberate headroom"
     );
 }
 
 #[test]
 fn dest_one_more_verified_cpi_rejected_and_exceeds_packet_limit() {
     let templates = [MIN_TEMPLATE_SLOTS; MAX_VERIFIED_CPI_ACTIONS + 1];
-    let (admitted, size) = admission_and_size(&dest(), &templates);
+    let (admitted, size) =
+        admission_and_size(&dest(), &templates, &[128; MAX_VERIFIED_CPI_ACTIONS + 1]);
     assert_eq!(
         admitted.unwrap_err(),
         SraError::TooManyVerifiedCpiActions.into()
@@ -405,23 +426,53 @@ fn dest_one_more_verified_cpi_rejected_and_exceeds_packet_limit() {
     );
 }
 
-/// The owner retry runs the same actions through the same account layout, so the
-/// `execute_actions` canaries bound `retry_actions` too.
+/// Serialize the full runtime allowance, including quotes, for execute AND retry.
+/// Catches changes to signer flags, accounts, runtime encoding or budget constants.
 #[test]
-fn dest_retry_actions_has_execute_actions_wire_size() {
+fn dest_runtime_budgets_fit_execute_and_retry_with_alt() {
     let d = dest();
-    let [execute, retry] = [execute_actions_ix_full, retry_actions_ix_full].map(|ix| {
-        ix(
+    for (templates, payload_lens) in [
+        (vec![MAX_TEMPLATE_SLOTS], vec![MAX_SINGLE_CPI_DATA_BYTES]),
+        (
+            BUDGET_TEMPLATES.to_vec(),
+            vec![64, MAX_TWO_CPI_DATA_BYTES - 64],
+        ),
+        (BUDGET_TEMPLATES.to_vec(), vec![MAX_TWO_CPI_DATA_BYTES, 0]),
+    ] {
+        let (actions, runtimes, mut ixs) = execute_actions_shape(
+            &d,
+            &templates,
+            &payload_lens,
+            MAX_ACTION_IDXS - templates.len(),
+        );
+        validate_action_execution(&actions, &runtimes).expect("supported runtime allowance");
+        let alt = representative_lookup_table(&ixs);
+        let execute_size = serialized_len(&compile_v0(&[&d.payer], &ixs, &[alt]));
+        let execute = ixs.pop().unwrap();
+        ixs.push(retry_actions_ix_full(
             &d.owner.pubkey(),
             &d.route,
             FILL_ID,
-            vec![],
+            runtimes,
             &d.mint,
-            vec![],
-        )
-    });
-    assert_eq!(
-        (retry.accounts.len(), retry.data.len()),
-        (execute.accounts.len(), execute.data.len())
-    );
+            execute.accounts[8..].to_vec(),
+        ));
+        let alt = representative_lookup_table(&ixs);
+        let retry_size = serialized_len(&compile_v0(&[&d.owner], &ixs, &[alt]));
+        println!("slots={templates:?}, payloads={payload_lens:?}: execute={execute_size}, retry={retry_size}");
+        assert_eq!(execute_size, retry_size);
+        assert!(execute_size <= PACKET_DATA_SIZE);
+    }
+}
+
+#[test]
+fn dest_preflight_rejects_oversized_runtime_before_funding() {
+    for (templates, payload_lens) in [
+        (vec![MAX_TEMPLATE_SLOTS], vec![513]),
+        (BUDGET_TEMPLATES.to_vec(), vec![64, 193]),
+        (BUDGET_TEMPLATES.to_vec(), vec![128, 132]),
+    ] {
+        let (admitted, _) = admission_and_size(&dest(), &templates, &payload_lens);
+        assert_eq!(admitted.unwrap_err(), SraError::RuntimeDataTooLarge.into());
+    }
 }

@@ -2,18 +2,18 @@
 //!
 //! `SolanaAction` itself lives in [`super::destination`]; this module carries the
 //! types its `VerifiedCpi` variant references (`AccountTemplate`, `SlotRole`,
-//! `FixedRole`, `MinOut`) plus the pure `validate_action_config` checked at
-//! `create_route`. Account resolution and amount math are handler-side (they
-//! read on-chain accounts) and live with `execute_actions`.
+//! `FixedRole`, `MinOut`) plus pure validation for creation and execution.
+//! Account resolution and amount math read on-chain accounts and live with
+//! `execute_actions`.
 
 use anchor_lang::prelude::*;
 
 use crate::constants::{
-    BPS_DENOMINATOR, MAX_ACTION_IDXS, MAX_ROUTE_TEMPLATE_SLOTS, MAX_TEMPLATE_SLOTS,
-    MAX_VERIFIED_CPI_ACTIONS,
+    BPS_DENOMINATOR, MAX_ACTION_IDXS, MAX_ROUTE_TEMPLATE_SLOTS, MAX_SINGLE_CPI_DATA_BYTES,
+    MAX_TEMPLATE_SLOTS, MAX_TWO_CPI_DATA_BYTES, MAX_VERIFIED_CPI_ACTIONS,
 };
 use crate::errors::SraError;
-use crate::types::SolanaAction;
+use crate::types::{SolanaAction, VerifiedCpiRuntime};
 
 /// Ordered account-slot policy for a `VerifiedCpi`'s inner instruction. Slot
 /// order matches the inner CPI's account list; each slot is pinned by the
@@ -159,6 +159,37 @@ pub fn validate_action_config(actions: &[SolanaAction]) -> Result<()> {
     Ok(())
 }
 
+/// Checks the supported action and runtime envelope, without reading accounts.
+/// Clients must call this with the callee's required payloads BEFORE creating or
+/// funding a route, then serialize the complete planned transaction to check the
+/// packet limit (extra signers, lookup tables or instructions consume more bytes).
+/// This does not establish that a third-party program can execute those payloads.
+pub fn validate_action_execution(
+    actions: &[SolanaAction],
+    runtimes: &[VerifiedCpiRuntime],
+) -> Result<()> {
+    validate_action_config(actions)?;
+    let verified_cpis = actions
+        .iter()
+        .filter(|action| matches!(action, SolanaAction::VerifiedCpi { .. }))
+        .count();
+    require!(
+        runtimes.len() == verified_cpis,
+        SraError::ActionAccountMismatch
+    );
+    let max_data_bytes = if verified_cpis == 1 {
+        MAX_SINGLE_CPI_DATA_BYTES
+    } else {
+        MAX_TWO_CPI_DATA_BYTES
+    };
+    let data_bytes: usize = runtimes
+        .iter()
+        .map(|runtime| runtime.inner_data.len())
+        .sum();
+    require!(data_bytes <= max_data_bytes, SraError::RuntimeDataTooLarge);
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use crate::constants::{
@@ -166,7 +197,8 @@ mod tests {
     };
     use crate::errors::SraError;
     use crate::types::{
-        validate_action_config, AccountTemplate, FixedRole, MinOut, SlotRole, SolanaAction,
+        validate_action_config, validate_action_execution, AccountTemplate, FixedRole, MinOut,
+        SlotRole, SolanaAction, VerifiedCpiRuntime,
     };
     use anchor_lang::{prelude::*, AnchorDeserialize, AnchorSerialize};
 
@@ -274,8 +306,41 @@ mod tests {
     }
 
     #[test]
+    fn execution_preflight_requires_exactly_one_runtime_per_verified_cpi() {
+        for (actions, expected_count) in [
+            (vec![valid_spl_transfer(10_000)], 0),
+            (
+                vec![valid_spl_transfer(4_000), verified_cpi_with_bps(6_000)],
+                1,
+            ),
+            (
+                vec![verified_cpi_with_bps(5_000), verified_cpi_with_bps(5_000)],
+                2,
+            ),
+        ] {
+            for count in 0..=3 {
+                let runtimes = vec![
+                    VerifiedCpiRuntime {
+                        inner_data: vec![],
+                        min_amount_out: 0,
+                        expiry: 0,
+                    };
+                    count
+                ];
+                let result = validate_action_execution(&actions, &runtimes);
+                if count == expected_count {
+                    result.expect("one runtime per VerifiedCpi, none per SplTransfer");
+                } else {
+                    assert_eq!(result.unwrap_err(), SraError::ActionAccountMismatch.into());
+                }
+            }
+        }
+    }
+
+    #[test]
     fn validate_action_config_too_many_verified_cpis_rejected() {
-        let actions = vec![valid_verified_cpi(); MAX_VERIFIED_CPI_ACTIONS + 1];
+        let mut actions = vec![verified_cpi_with_bps(2_500); MAX_VERIFIED_CPI_ACTIONS + 1];
+        actions.push(valid_spl_transfer(2_500));
         assert_eq!(
             validate_action_config(&actions).unwrap_err(),
             SraError::TooManyVerifiedCpiActions.into()

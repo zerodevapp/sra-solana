@@ -104,7 +104,9 @@ pub struct ManageRouteParams {
 /// verified against the route-committed quoter, so a relayer cannot inflate them.
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Debug)]
 pub struct VerifiedCpiRuntime {
-    /// The inner program's instruction data (relayer-built args).
+    /// The inner program's instruction data (relayer-built args). Aggregate limit:
+    /// 512 bytes for a one-CPI route, 256 bytes shared by a two-CPI route. Clients
+    /// must check required payloads with `validate_action_execution` before funding.
     pub inner_data: Vec<u8>,
     /// The signed quote's minimum acceptable output (the balance-diff floor).
     pub min_amount_out: u64,

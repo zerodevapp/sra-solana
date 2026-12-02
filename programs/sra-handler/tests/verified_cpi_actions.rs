@@ -419,6 +419,122 @@ fn split_runtimes(expiry: i64) -> Vec<VerifiedCpiRuntime> {
     vec![runtime(swap_data(SPLIT_IN, SPLIT_OUT), SPLIT_OUT, expiry); 2]
 }
 
+#[test]
+fn verified_cpi_runtime_budget_is_aggregate_for_execute_and_retry() {
+    for retry in [false, true] {
+        for (lengths, accepted) in [([64, 192], true), ([64, 193], false), ([193, 64], false)] {
+            let mut svm = setup_svm();
+            let quoter = Keypair::new();
+            let t = stage_two_swaps(&mut svm, &quoter);
+            let s = &t.s;
+            let build = [execute_actions_ix_full, retry_actions_ix_full][usize::from(retry)];
+            let (signer, initial_status) = if retry {
+                (&s.owner, ExecutionStatus::ActionsFailed)
+            } else {
+                (&s.payer, ExecutionStatus::Finalized)
+            };
+            seed_fill_receipt_with_status(
+                &mut svm,
+                &s.route,
+                FILL_ID,
+                VAULT,
+                initial_status.clone(),
+            );
+            let expiry = now(&svm) + 3_600;
+            let mut runtimes = split_runtimes(expiry);
+            for (runtime, len) in runtimes.iter_mut().zip(lengths) {
+                // Anchor ignores trailing argument bytes; both payloads still
+                // perform real token transfers if the budget check is absent.
+                runtime.inner_data.resize(len, 0);
+            }
+            let [quote_a, quote_b] = t.quotes(&quoter, expiry);
+            let ix = build(
+                &signer.pubkey(),
+                &s.route,
+                FILL_ID,
+                runtimes,
+                &s.input_mint,
+                t.metas(false, false),
+            );
+            let result = send_instructions(&mut svm, &[quote_a, quote_b, ix], signer, &[]);
+            if accepted {
+                result.expect("the two CPIs may share the 256-byte budget unevenly");
+                assert_eq!(fetch_token_balance(&svm, &s.execution_vault), 0);
+                assert_eq!(fetch_token_balance(&svm, &s.destination), SPLIT_OUT);
+                assert_eq!(fetch_token_balance(&svm, &t.destination_b), SPLIT_OUT);
+                assert_eq!(
+                    status(&svm, &s.fill_receipt),
+                    ExecutionStatus::ActionsSucceeded
+                );
+            } else {
+                assert_eq!(
+                    result
+                        .expect_err("257 aggregate runtime bytes must reject")
+                        .err,
+                    custom_error_at(2, SraError::RuntimeDataTooLarge),
+                );
+                t.assert_funds_unchanged(&svm);
+                assert_eq!(status(&svm, &s.fill_receipt), initial_status);
+            }
+        }
+    }
+}
+
+#[test]
+fn verified_cpi_single_runtime_budget_preserves_larger_payloads() {
+    for retry in [false, true] {
+        for len in [512, 513] {
+            let mut svm = setup_svm();
+            let quoter = Keypair::new();
+            let s = staged_single(&mut svm, &quoter);
+            let build = [execute_actions_ix_full, retry_actions_ix_full][usize::from(retry)];
+            let (signer, initial_status) = if retry {
+                (&s.owner, ExecutionStatus::ActionsFailed)
+            } else {
+                (&s.payer, ExecutionStatus::Finalized)
+            };
+            seed_fill_receipt_with_status(
+                &mut svm,
+                &s.route,
+                FILL_ID,
+                VAULT,
+                initial_status.clone(),
+            );
+            let expiry = now(&svm) + 3_600;
+            let mut data = swap_data(VAULT, SPLIT_OUT);
+            data.resize(len, 0);
+            let quote = ed25519_quote_ix(&quoter, &s.quote_message(VAULT, SPLIT_OUT, expiry));
+            let ix = build(
+                &signer.pubkey(),
+                &s.route,
+                FILL_ID,
+                vec![runtime(data, SPLIT_OUT, expiry)],
+                &s.input_mint,
+                s.verified_metas(s.destination),
+            );
+            let result = send_instructions(&mut svm, &[quote, ix], signer, &[]);
+            if len == 512 {
+                result.expect("one CPI has a 512-byte budget");
+                assert_eq!(fetch_token_balance(&svm, &s.execution_vault), 0);
+                assert_eq!(fetch_token_balance(&svm, &s.destination), SPLIT_OUT);
+                assert_eq!(
+                    status(&svm, &s.fill_receipt),
+                    ExecutionStatus::ActionsSucceeded
+                );
+            } else {
+                assert_eq!(
+                    result.expect_err("513 runtime bytes must reject").err,
+                    exec_error(SraError::RuntimeDataTooLarge),
+                );
+                assert_eq!(fetch_token_balance(&svm, &s.execution_vault), VAULT);
+                assert_eq!(fetch_token_balance(&svm, &s.scratch), 0);
+                assert_eq!(fetch_token_balance(&svm, &s.destination), 0);
+                assert_eq!(status(&svm, &s.fill_receipt), initial_status);
+            }
+        }
+    }
+}
+
 // --------------------------------------------------------------------------
 // Success
 // --------------------------------------------------------------------------

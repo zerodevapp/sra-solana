@@ -28,8 +28,8 @@ use sra_common::errors::SraError;
 use sra_common::quote::{action_context_hash, signed_quote_message};
 use sra_common::seeds::{SEED_EXECUTION, SEED_FILL_RECEIPT, SEED_SCRATCH};
 use sra_common::types::{
-    ExecutionStatus, FillReceipt, FixedRole, MinOut, SolanaAction, SolanaSraRoute,
-    VerifiedCpiRuntime,
+    validate_action_execution, ExecutionStatus, FillReceipt, FixedRole, MinOut, SolanaAction,
+    SolanaSraRoute, VerifiedCpiRuntime,
 };
 
 use super::verified_engine::{
@@ -174,6 +174,9 @@ pub(crate) fn run_committed_actions<'info>(
     verified_runtimes: &[VerifiedCpiRuntime],
 ) -> Result<ActionOutcome> {
     let action_config: &[SolanaAction] = &accounts.route.action_config;
+    // Also covers legacy routes and owner retries, before any funds move.
+    // Finalization and recovery deliberately do not apply this execution gate.
+    validate_action_execution(action_config, verified_runtimes)?;
 
     let route_key = accounts.route.key();
     let owner = accounts.route.owner;
@@ -219,7 +222,6 @@ pub(crate) fn run_committed_actions<'info>(
     let mut runtime_index = 0usize;
     let mut plan: Vec<Planned> = Vec::new();
     let mut any_action_would_fail = false;
-    let mut committed_bps: u32 = 0;
 
     for (action_index, action) in action_config.iter().enumerate() {
         match action {
@@ -245,7 +247,6 @@ pub(crate) fn run_committed_actions<'info>(
                         amount: fill_amount_for_bps(fill_amount, *amount_bps),
                     });
                 }
-                committed_bps += *amount_bps as u32;
                 cursor += 1;
             }
             SolanaAction::VerifiedCpi {
@@ -265,7 +266,6 @@ pub(crate) fn run_committed_actions<'info>(
                 };
                 // The vault holds expected_mint, so that is what is spent.
                 require_keys_eq!(*input_mint, expected_mint, SraError::InvalidInputMint);
-                committed_bps += *input_bps as u32;
 
                 let (scratch_auth, _, scratch_account) =
                     scratch.expect("scratch derived when a VerifiedCpi action is present");
@@ -374,21 +374,10 @@ pub(crate) fn run_committed_actions<'info>(
             }
         }
     }
-    // Reject leftover relayer accounts and unused runtime entries.
+    // Reject leftover relayer accounts; runtime count was checked up front.
     require!(
         cursor == accounts.remaining_accounts.len(),
         SraError::ActionAccountMismatch
-    );
-    require!(
-        runtime_index == verified_runtimes.len(),
-        SraError::ActionAccountMismatch
-    );
-    // Re-assert create_route's full-consumption rule so a route committed
-    // before it hard-rejects (recoverable) instead of going terminal with
-    // funds still staged.
-    require!(
-        committed_bps == BPS_DENOMINATOR as u32,
-        SraError::InvalidActionBpsSum
     );
 
     // Soft fail (no transfers ran) — caller persists ActionsFailed.

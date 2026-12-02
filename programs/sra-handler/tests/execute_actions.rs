@@ -21,10 +21,7 @@ use solana_sdk::{
 };
 use sra_common::{
     errors::SraError,
-    types::{
-        AccountTemplate, CreateRouteParams, ExecutionStatus, ManageRouteParams, MinOut,
-        SolanaAction,
-    },
+    types::{CreateRouteParams, ExecutionStatus, ManageRouteParams, MinOut, SolanaAction},
 };
 
 const AMOUNT: u64 = 4_000_000;
@@ -305,7 +302,8 @@ fn execute_actions_legacy_oracle_min_out_hard_rejects_recoverable() {
         program_id: Pubkey::new_unique(),
         input_mint: mint,
         input_bps: 10_000,
-        account_template: AccountTemplate { slots: vec![] },
+        // Isolate the unsupported oracle; the template itself must be valid.
+        account_template: mock_swap_template(),
         output_mint: Pubkey::new_unique(),
         min_out: MinOut::Oracle {
             feed: Pubkey::new_unique(),
