@@ -1,6 +1,6 @@
 //! CCTP destination-leg test helpers.
 //!
-//! No mock program backs the destination flow — `verify_cctp_mint` only reads
+//! No mock program backs the legacy flow — `verify_cctp_mint` only reads
 //! accounts — so these helpers plant the two MessageTransmitter-v2-owned
 //! accounts directly (`set_account` with the real transmitter id as owner)
 //! and sign attestations with a dev secp256k1 key. Messages come from the
@@ -16,6 +16,7 @@ use solana_program::keccak;
 use solana_pubkey::Pubkey;
 use solana_signer::Signer;
 use solana_system_interface::program as system_program;
+use sra_cctp_adapter::instructions::receive_mint::DESTINATION_CALLER_SEED;
 use sra_cctp_adapter::utils::cctp_state::{
     MessageTransmitterState, UsedNonce, MESSAGE_TRANSMITTER_DISCRIMINATOR, USED_NONCE_DISCRIMINATOR,
 };
@@ -42,6 +43,14 @@ pub fn derive_transmitter_state_pda() -> Pubkey {
 
 pub fn derive_used_nonce_pda(nonce: &[u8; 32]) -> Pubkey {
     Pubkey::find_program_address(&[b"used_nonce", nonce], &CCTP_MESSAGE_TRANSMITTER_V2_ID).0
+}
+
+pub fn derive_destination_caller(route: &Pubkey) -> Pubkey {
+    Pubkey::find_program_address(
+        &[DESTINATION_CALLER_SEED, route.as_ref()],
+        &CCTP_ADAPTER_PROGRAM_ID,
+    )
+    .0
 }
 
 pub fn derive_cctp_verified_fill_pda(nonce: &[u8; 32]) -> (Pubkey, u8) {
@@ -169,6 +178,67 @@ pub fn sample_cctp_message(
         fee_executed,
         expiration_block: 0,
         hook_data: vec![],
+    }
+}
+
+/// Shared address derivations for the direct Circle receive and the authenticated
+/// adapter receive. Circle uses decimal-string domain seeds and full 32-byte tokens.
+pub fn receive_cctp_mint_accounts(
+    payer: Pubkey,
+    route: Pubkey,
+    mint: Pubkey,
+    nonce: &[u8; 32],
+    remote_domain: u32,
+    remote_token: &[u8; 32],
+    fee_recipient_token_account: Pubkey,
+) -> sra_cctp_adapter::accounts::ReceiveCctpMint {
+    let tmm = CCTP_TOKEN_MESSENGER_MINTER_V2_ID;
+    let transmitter = CCTP_MESSAGE_TRANSMITTER_V2_ID;
+    let domain_seed = remote_domain.to_string();
+    let find = |seeds: &[&[u8]], program: &Pubkey| Pubkey::find_program_address(seeds, program).0;
+    sra_cctp_adapter::accounts::ReceiveCctpMint {
+        payer,
+        route,
+        destination_caller: derive_destination_caller(&route),
+        verified_fill: derive_cctp_verified_fill_pda(nonce).0,
+        route_vault: derive_ata(&route, &mint),
+        message_transmitter_program: transmitter,
+        token_messenger_minter_program: tmm,
+        message_transmitter: derive_transmitter_state_pda(),
+        used_nonce: derive_used_nonce_pda(nonce),
+        transmitter_authority: find(
+            &[b"message_transmitter_authority", tmm.as_ref()],
+            &transmitter,
+        ),
+        transmitter_event_authority: find(&[b"__event_authority"], &transmitter),
+        token_messenger: find(&[b"token_messenger"], &tmm),
+        remote_token_messenger: find(&[b"remote_token_messenger", domain_seed.as_bytes()], &tmm),
+        token_minter: find(&[b"token_minter"], &tmm),
+        local_token: find(&[b"local_token", mint.as_ref()], &tmm),
+        token_pair: find(&[b"token_pair", domain_seed.as_bytes(), remote_token], &tmm),
+        fee_recipient_token_account,
+        custody_token_account: find(&[b"custody", mint.as_ref()], &tmm),
+        receiver_event_authority: find(&[b"__event_authority"], &tmm),
+        token_program: anchor_spl::token::ID,
+        system_program: system_program::ID,
+    }
+}
+
+pub fn receive_cctp_mint_ix(
+    accounts: &sra_cctp_adapter::accounts::ReceiveCctpMint,
+    nonce: [u8; 32],
+    message: Vec<u8>,
+    attestation: Vec<u8>,
+) -> Instruction {
+    Instruction {
+        program_id: CCTP_ADAPTER_PROGRAM_ID,
+        accounts: accounts.to_account_metas(None),
+        data: sra_cctp_adapter::instruction::ReceiveCctpMint {
+            nonce,
+            message,
+            attestation,
+        }
+        .data(),
     }
 }
 

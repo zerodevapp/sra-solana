@@ -23,13 +23,14 @@ use sra_across_adapter::utils::svm_spoke;
 use sra_across_adapter::utils::svm_spoke::types::RelayData;
 use sra_common::{
     abi::u256_from_u64,
-    constants::{ACROSS_SPOKE_POOL_ID, SOLANA_CHAIN_ID, USDC_MINT},
+    constants::{ACROSS_SPOKE_POOL_ID, FINALITY_THRESHOLD_FAST, SOLANA_CHAIN_ID, USDC_MINT},
     types::{CreateRouteParams, FillReceipt},
 };
 
 use super::cctp::{
-    derive_cctp_verified_fill_pda, derive_used_nonce_pda, sample_cctp_message, sign_attestation,
-    test_attester, verify_cctp_mint_ix, ARBITRUM_CCTP_DOMAIN,
+    derive_cctp_verified_fill_pda, derive_used_nonce_pda, receive_cctp_mint_accounts,
+    receive_cctp_mint_ix, sample_cctp_message, sign_attestation, test_attester,
+    verify_cctp_mint_ix, ARBITRUM_CCTP_DOMAIN,
 };
 use super::surfpool::*;
 use super::*;
@@ -89,7 +90,8 @@ pub fn fill_delegate_pda(
 }
 
 /// A crafted CCTP burn message with its threshold-1 attestation — the wire
-/// pair that feeds both the real `receive_message` and `verify_cctp_mint`.
+/// pair that feeds Circle directly or through the adapter's atomic receive.
+#[derive(Clone)]
 pub struct AttestedMessage {
     pub nonce: [u8; 32],
     pub message: Vec<u8>,
@@ -389,6 +391,7 @@ impl SurfpoolDestFixture {
         amount: u64,
         max_fee: u64,
         fee_executed: u64,
+        destination_caller: Pubkey,
     ) -> TestResult<AttestedMessage> {
         let preimage = [self.route.as_ref(), counter.to_le_bytes().as_ref()].concat();
         let nonce = keccak::hash(&preimage).to_bytes();
@@ -402,6 +405,12 @@ impl SurfpoolDestFixture {
         );
         message.sender = cctp_remote_token_messenger(&self.rpc, ARBITRUM_CCTP_DOMAIN)?;
         message.burn_token = ARBITRUM_USDC;
+        message.destination_caller = destination_caller;
+        // This suite's fee-bearing fixture represents a fast transfer.
+        if fee_executed > 0 {
+            message.min_finality_threshold = FINALITY_THRESHOLD_FAST;
+            message.finality_threshold_executed = FINALITY_THRESHOLD_FAST;
+        }
         let message = message.encode();
         let attestation = sign_attestation(&message, &[&self.attester]);
         Ok(AttestedMessage {
@@ -409,6 +418,39 @@ impl SurfpoolDestFixture {
             message,
             attestation,
         })
+    }
+
+    fn cctp_accounts(
+        &self,
+        payer: Pubkey,
+        nonce: &[u8; 32],
+    ) -> sra_cctp_adapter::accounts::ReceiveCctpMint {
+        receive_cctp_mint_accounts(
+            payer,
+            self.route,
+            USDC_MINT,
+            nonce,
+            ARBITRUM_CCTP_DOMAIN,
+            &ARBITRUM_USDC,
+            cctp_fee_recipient_ata(),
+        )
+    }
+
+    /// The payer is the only outer signer. The route-scoped caller signs only
+    /// inside the adapter → transmitter CPI.
+    pub fn atomic_receive(
+        &self,
+        payer: &Keypair,
+        msg: &AttestedMessage,
+    ) -> TestResult<Vec<String>> {
+        let ix = receive_cctp_mint_ix(
+            &self.cctp_accounts(payer.pubkey(), &msg.nonce),
+            msg.nonce,
+            msg.message.clone(),
+            msg.attestation.clone(),
+        );
+        let signature = send_v1_transaction(&self.rpc, "receive_cctp_mint", payer, &[], &[ix])?;
+        logs_for_signature(&self.http, &signature)
     }
 
     /// The REAL `receive_message` on the fork: the transmitter verifies the
@@ -423,13 +465,9 @@ impl SurfpoolDestFixture {
             derive_used_nonce_pda(&msg.nonce)
         ));
         let ix = receive_message_ix(
-            &self.payer.pubkey(),
-            msg.nonce,
+            &self.cctp_accounts(self.payer.pubkey(), &msg.nonce),
             msg.message.clone(),
             msg.attestation.clone(),
-            ARBITRUM_CCTP_DOMAIN,
-            ARBITRUM_USDC,
-            &self.route_vault,
         );
         let signature = send_v1_transaction(&self.rpc, "receive_message", &self.payer, &[], &[ix])?;
         logs_for_signature(&self.http, &signature)

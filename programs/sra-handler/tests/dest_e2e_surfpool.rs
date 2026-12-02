@@ -10,9 +10,8 @@
 //! fabrication and bricks production. Here the REAL programs create the
 //! evidence accounts the adapters verify:
 //!
-//!   fill_relay / receive_message   (real program escrows into the route vault)
-//!     → verify_*_ + finalize_fill  (one native-v1 tx, inline addresses,
-//!                                   TransactionConfig resource limits)
+//!   fill_relay + verify_across_fill / receive_cctp_mint (mint + evidence)
+//!     → finalize_fill              (can be a later transaction)
 //!     → execute_actions            (happy path: committed 60/40 SplTransfer split)
 //!     → recover_funds              (recovery path: owner drains execution vault)
 //!     → settle again               (replay: rejected per evidence layer while
@@ -31,23 +30,33 @@
 //! handler), and it pins the adapter's empty-message convention (zero
 //! bytes32, not `keccak256("")`) against the real program's preimage.
 //!
-//! KEEPER SPEC (EVM → Solana over CCTP; this suite is the reference for the
-//! on-chain leg): (1) observe the EVM `depositForBurn`; (2) poll Iris
-//! `GET /v2/messages/{sourceDomain}?transactionHash=<tx>` until
-//! `status == complete`; (3) submit `receive_message(message, attestation)`
-//! ([`receive_message_ix`] is the reference account list) and, in the SAME
-//! transaction where possible, `verify_cctp_mint` + `finalize_fill` — the
-//! single-tx grouping closes the attester-rotation window; (4)
-//! `execute_actions` as today. (The suite submits receive separately from
-//! verify+finalize precisely to prove the crafted evidence stands on its own.)
+//! KEEPER SPEC (EVM → Solana over CCTP):
+//! 1. Burn to the full 32-byte `ATA(route, mint)`. For an enforced atomic receive,
+//!    set `destinationCaller` to the full PDA `["destination_caller", route]` under
+//!    the Solana CCTP adapter. Zero-caller burns remain directly receivable by anyone.
+//! 2. Poll Iris `GET /v2/messages/{sourceDomain}?transactionHash=<tx>` until complete.
+//!    Pass the returned bytes unchanged to `receive_cctp_mint(nonce, message, attestation)`
+//!    with the accounts in `common::cctp::receive_cctp_mint_accounts`. Any payer can
+//!    relay; do not submit a separate Circle receive. An unused zero-caller burn can
+//!    take this path too, unless another relayer receives it directly first.
+//! 3. Call `finalize_fill` with the recorded `VerifiedFill`, then `execute_actions`.
+//!    No further attestation is needed. If a prior split mint has *no* evidence, use
+//!    `verify_cctp_mint` only with its original message and a currently valid matching
+//!    attestation. If that proof is unavailable, stop: a used bit is not a message hash,
+//!    and an alternate message for the same nonce does not identify what executed.
 
 mod common;
 
-use common::cctp::{derive_cctp_verified_fill_pda, derive_used_nonce_pda, verify_cctp_mint_ix};
+use common::cctp::{
+    attester_address, derive_cctp_verified_fill_pda, derive_destination_caller,
+    derive_used_nonce_pda, verify_cctp_mint_ix,
+};
 use common::dest_e2e::*;
 use common::surfpool::*;
 use common::*;
+use libsecp256k1::SecretKey;
 use solana_program::keccak;
+use solana_pubkey::Pubkey;
 use solana_signer::Signer;
 use sra_common::constants::{
     ACROSS_SPOKE_POOL_ID, CCTP_MESSAGE_TRANSMITTER_V2_ID, CCTP_TOKEN_MESSENGER_MINTER_V2_ID,
@@ -302,11 +311,16 @@ fn dest_e2e_real_across_replay_rejected() {
 /// parameterized over `fee_executed` (0 = standard transfer; > 0 = fast
 /// transfer, where Circle's fee recipient collects the difference and the
 /// route is settled for `amount − fee_executed`).
-fn cctp_happy_path(fee_executed: u64) {
+fn cctp_happy_path(fee_executed: u64, bind_caller: bool) {
     let fx = SurfpoolDestFixture::bootstrap(CCTP_ADAPTER_PROGRAM_ID).expect("bootstrap fixture");
     let delivered = OUTPUT_AMOUNT - fee_executed;
+    let caller = if bind_caller {
+        derive_destination_caller(&fx.route)
+    } else {
+        Pubkey::default()
+    };
     let msg = fx
-        .craft_attested_message(0, OUTPUT_AMOUNT, CCTP_MAX_FEE, fee_executed)
+        .craft_attested_message(0, OUTPUT_AMOUNT, CCTP_MAX_FEE, fee_executed, caller)
         .expect("craft attested message");
 
     assert_eq!(
@@ -318,9 +332,48 @@ fn cctp_happy_path(fee_executed: u64) {
         .token_amount(&cctp_fee_recipient_ata())
         .expect("read fee-recipient ATA");
 
+    // Same route, old split mint: a real used bit and vault credit, but no evidence.
+    let split = fx
+        .craft_attested_message(1, ROUTE_VAULT_DUST, 0, 0, Pubkey::default())
+        .unwrap();
+    fx.execute_real_receive(&split)
+        .expect("legacy direct receive");
+    let err = fx
+        .atomic_receive(&fx.relayer, &split)
+        .expect_err("a spent nonce is not atomic evidence")
+        .to_string();
+    assert!(
+        err.contains("already in use")
+            && err.contains(&derive_used_nonce_pda(&split.nonce).to_string()),
+        "{err}"
+    );
+    if bind_caller {
+        let err = fx
+            .execute_real_receive(&msg)
+            .expect_err("wallet cannot bypass the route PDA")
+            .to_string();
+        assert!(err.contains("InvalidDestinationCaller"), "{err}");
+    }
+    let mut invalid = msg.clone();
+    invalid.attestation.clone_from(&split.attestation); // genuine signature, wrong message bytes
+    let err = fx
+        .atomic_receive(&fx.relayer, &invalid)
+        .expect_err("Circle must authenticate these exact bytes")
+        .to_string();
+    assert!(err.contains("InvalidAttesterSignature"), "{err}");
+    let (verified_fill, _) = derive_cctp_verified_fill_pda(&msg.nonce);
+    assert_eq!(
+        fx.rpc
+            .get_multiple_accounts(&[verified_fill, derive_used_nonce_pda(&msg.nonce)])
+            .unwrap(),
+        vec![None, None]
+    );
+    assert_eq!(fx.token_amount(&fx.route_vault).unwrap(), ROUTE_VAULT_DUST);
+
     let logs = fx
-        .execute_real_receive(&msg)
-        .expect("real receive_message should succeed against real CCTP v2");
+        .atomic_receive(&fx.relayer, &msg)
+        .expect("unrelated relayer receives and records a real CCTP v2 mint atomically");
+    assert_program_ran(&logs, "CCTP adapter", &CCTP_ADAPTER_PROGRAM_ID, 1);
     assert_program_ran(
         &logs,
         "MessageTransmitter",
@@ -333,9 +386,15 @@ fn cctp_happy_path(fee_executed: u64) {
         &CCTP_TOKEN_MESSENGER_MINTER_V2_ID,
         1,
     );
+    let receive_handler = if fee_executed > 0 {
+        "Program log: Instruction: HandleReceiveUnfinalizedMessage"
+    } else {
+        "Program log: Instruction: HandleReceiveFinalizedMessage"
+    };
+    assert!(logs.iter().any(|line| line == receive_handler), "{logs:?}");
     assert_eq!(
         fx.token_amount(&fx.route_vault).expect("read route vault"),
-        delivered,
+        ROUTE_VAULT_DUST + delivered,
         "real mint must deliver exactly amount − fee_executed to the route vault"
     );
     assert_eq!(
@@ -345,13 +404,50 @@ fn cctp_happy_path(fee_executed: u64) {
         "fee_executed must land in Circle's fee-recipient ATA"
     );
 
-    // Unrelated funds escrowed in the route vault (e.g. another mint awaiting
-    // settlement) — finalize must move exactly the verified amount past them.
-    fx.seed_route_vault_dust().expect("seed route vault dust");
+    let evidence: sra_cctp_adapter::state::VerifiedFill =
+        read_anchor_account(&fx.rpc, &verified_fill).unwrap();
+    let fill_id = msg.nonce;
+    assert_eq!(
+        (
+            evidence.fill_id,
+            evidence.route,
+            evidence.amount,
+            evidence.expected_amount
+        ),
+        (fill_id, fx.route, delivered, OUTPUT_AMOUNT - CCTP_MAX_FEE)
+    );
 
-    let fill_id = fx
-        .verify_and_finalize_cctp(&msg)
-        .expect("verify_cctp_mint + finalize_fill should succeed against the real used_nonce");
+    // Fresh payer/transaction signature; both instructions must reject on the
+    // canonical evidence account, not because the RPC saw an identical tx.
+    for err in [
+        fx.atomic_receive(&fx.payer, &msg)
+            .expect_err("atomic replay"),
+        fx.verify_and_finalize_cctp(&msg)
+            .expect_err("cross-path replay"),
+    ] {
+        let err = err.to_string();
+        assert!(
+            err.contains("already in use") && err.contains(&verified_fill.to_string()),
+            "{err}"
+        );
+    }
+
+    let replacement = SecretKey::parse(&[0x43; 32]).unwrap();
+    override_transmitter_attesters(&fx.rpc, &fx.http, attester_address(&replacement)).unwrap();
+    let err = fx
+        .verify_and_finalize_cctp(&split)
+        .expect_err("old proof no longer authorizes a split mint")
+        .to_string();
+    assert!(err.contains("InvalidAttestation"), "{err}");
+    send_v1_transaction(
+        &fx.rpc,
+        "finalize_after_rotation",
+        &fx.payer,
+        &[],
+        &[fx.finalize_ix(fill_id, &verified_fill)],
+    )
+    .expect("already captured atomic evidence settles without current attester keys");
+    override_transmitter_attesters(&fx.rpc, &fx.http, attester_address(&fx.attester)).unwrap();
     assert_eq!(
         fx.token_amount(&fx.route_vault).expect("read route vault"),
         ROUTE_VAULT_DUST,
@@ -407,16 +503,16 @@ fn cctp_happy_path(fee_executed: u64) {
 
 #[test]
 #[ignore = "requires Surfpool at http://127.0.0.1:8899"]
-fn dest_e2e_real_cctp_happy_path() {
+fn dest_e2e_real_cctp_atomic_zero_caller() {
     let _lock = surfpool_lock().expect("acquire surfpool lock");
-    cctp_happy_path(0);
+    cctp_happy_path(0, false);
 }
 
 #[test]
 #[ignore = "requires Surfpool at http://127.0.0.1:8899"]
-fn dest_e2e_real_cctp_fee_executed_happy_path() {
+fn dest_e2e_real_cctp_atomic_receive_survives_rotation() {
     let _lock = surfpool_lock().expect("acquire surfpool lock");
-    cctp_happy_path(CCTP_FEE_EXECUTED);
+    cctp_happy_path(CCTP_FEE_EXECUTED, true);
 }
 
 #[test]
@@ -425,7 +521,7 @@ fn dest_e2e_real_cctp_recovery_path() {
     let _lock = surfpool_lock().expect("acquire surfpool lock");
     let fx = SurfpoolDestFixture::bootstrap(CCTP_ADAPTER_PROGRAM_ID).expect("bootstrap fixture");
     let msg = fx
-        .craft_attested_message(0, OUTPUT_AMOUNT, CCTP_MAX_FEE, 0)
+        .craft_attested_message(0, OUTPUT_AMOUNT, CCTP_MAX_FEE, 0, fx.payer.pubkey())
         .expect("craft attested message");
 
     fx.execute_real_receive(&msg)
@@ -469,7 +565,7 @@ fn dest_e2e_real_cctp_replay_rejected() {
     let _lock = surfpool_lock().expect("acquire surfpool lock");
     let fx = SurfpoolDestFixture::bootstrap(CCTP_ADAPTER_PROGRAM_ID).expect("bootstrap fixture");
     let msg = fx
-        .craft_attested_message(0, OUTPUT_AMOUNT, CCTP_MAX_FEE, 0)
+        .craft_attested_message(0, OUTPUT_AMOUNT, CCTP_MAX_FEE, 0, Pubkey::default())
         .expect("craft attested message");
 
     fx.execute_real_receive(&msg)
@@ -504,7 +600,7 @@ fn dest_e2e_real_cctp_replay_rejected() {
     // the replay could be rejected for the wrong reason — insufficient
     // balance — and prove nothing.)
     let second = fx
-        .craft_attested_message(1, SECOND_FILL_AMOUNT, CCTP_MAX_FEE, 0)
+        .craft_attested_message(1, SECOND_FILL_AMOUNT, CCTP_MAX_FEE, 0, Pubkey::default())
         .expect("craft second attested message");
     fx.execute_real_receive(&second)
         .expect("second real receive_message should succeed");
@@ -537,6 +633,14 @@ fn dest_e2e_real_cctp_replay_rejected() {
         verify_replay_err.contains("already in use")
             && verify_replay_err.contains(&verified_fill.to_string()),
         "verify replay must be rejected on the existing VerifiedFill account {verified_fill} (init collision), got: {verify_replay_err}"
+    );
+    let err = fx
+        .atomic_receive(&fx.relayer, &msg)
+        .expect_err("atomic receive after legacy verification")
+        .to_string();
+    assert!(
+        err.contains("already in use") && err.contains(&verified_fill.to_string()),
+        "{err}"
     );
 
     // Replay the settle leg: the VerifiedFill evidence still exists on-chain,
