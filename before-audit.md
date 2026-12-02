@@ -124,7 +124,7 @@ The authorization column is the single most important thing to verify against th
 
 | Instruction | Who may call | Enforced checks |
 | --- | --- | --- |
-| `create_route` | Owner (signs) | `route_config_hash` recomputed and matched; action config validated (bounds; combined SplTransfer + VerifiedCpi bps must sum to exactly 100%; VerifiedCpi structure; oracle min-out refused); adapter/executor lists distinct and bounded. |
+| `create_route` | Owner (signs) | `route_config_hash` recomputed and matched; action config validated (bounds; combined bps exactly 100%; VerifiedCpi input mint equals the route mint; oracle min-out refused); adapter/executor lists distinct and bounded. |
 | `manage_route` | Owner (signs, `has_one`) | Mutates only `paused` / adapters / executors. |
 | `finalize_fill` | **Permissionless** (caller pays rent) | `!paused`; `verified_fill` owner ∈ `allowed_adapters`; PDA pin `["verified_fill", adapter, fill_id]`; full field re-validation; `FillReceipt` `init` (replay-once). |
 | `execute_actions` | **Permissionless**, but executor must be in `allowed_executors` | `!paused`; receipt status `Finalized`; per-action account/ATA pinning; VerifiedCpi program loader-owned + executable + pinned; signed-quote verification. |

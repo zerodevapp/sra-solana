@@ -27,7 +27,7 @@ pub enum SolanaAction {
     VerifiedCpi {
         /// Pinned program — checked loader-owned-executable + exact pubkey at execution.
         program_id: Pubkey,
-        /// Token spent from the vault (usually `expected_mint`).
+        /// Token spent from the vault; must equal the route's `expected_mint`.
         input_mint: Pubkey,
         /// Basis points of the finalized fill amount moved into the scratch source.
         input_bps: u16,
