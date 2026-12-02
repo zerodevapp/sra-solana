@@ -329,6 +329,364 @@
       ]
     },
     {
+      "name": "receive_cctp_mint",
+      "docs": [
+        "Receive an unused PDA-bound or zero-caller burn and record its credit atomically."
+      ],
+      "discriminator": [
+        248,
+        18,
+        207,
+        253,
+        143,
+        26,
+        1,
+        167
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "route"
+        },
+        {
+          "name": "destination_caller",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  100,
+                  101,
+                  115,
+                  116,
+                  105,
+                  110,
+                  97,
+                  116,
+                  105,
+                  111,
+                  110,
+                  95,
+                  99,
+                  97,
+                  108,
+                  108,
+                  101,
+                  114
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "route"
+              }
+            ]
+          }
+        },
+        {
+          "name": "verified_fill",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  118,
+                  101,
+                  114,
+                  105,
+                  102,
+                  105,
+                  101,
+                  100,
+                  95,
+                  102,
+                  105,
+                  108,
+                  108
+                ]
+              },
+              {
+                "kind": "const",
+                "value": [
+                  4,
+                  37,
+                  91,
+                  4,
+                  174,
+                  52,
+                  25,
+                  199,
+                  231,
+                  31,
+                  94,
+                  145,
+                  228,
+                  132,
+                  249,
+                  165,
+                  38,
+                  201,
+                  157,
+                  30,
+                  250,
+                  125,
+                  129,
+                  112,
+                  102,
+                  59,
+                  32,
+                  82,
+                  104,
+                  129,
+                  179,
+                  233
+                ]
+              },
+              {
+                "kind": "arg",
+                "path": "nonce"
+              }
+            ]
+          }
+        },
+        {
+          "name": "route_vault",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "account",
+                "path": "route"
+              },
+              {
+                "kind": "const",
+                "value": [
+                  6,
+                  221,
+                  246,
+                  225,
+                  215,
+                  101,
+                  161,
+                  147,
+                  217,
+                  203,
+                  225,
+                  70,
+                  206,
+                  235,
+                  121,
+                  172,
+                  28,
+                  180,
+                  133,
+                  237,
+                  95,
+                  91,
+                  55,
+                  145,
+                  58,
+                  140,
+                  245,
+                  133,
+                  126,
+                  255,
+                  0,
+                  169
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "route.expected_mint",
+                "account": "SolanaSraRoute"
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                140,
+                151,
+                37,
+                143,
+                78,
+                36,
+                137,
+                241,
+                187,
+                61,
+                16,
+                41,
+                20,
+                142,
+                13,
+                131,
+                11,
+                90,
+                19,
+                153,
+                218,
+                255,
+                16,
+                132,
+                4,
+                142,
+                123,
+                216,
+                219,
+                233,
+                248,
+                89
+              ]
+            }
+          }
+        },
+        {
+          "name": "message_transmitter_program",
+          "address": "CCTPV2Sm4AdWt5296sk4P66VBZ7bEhcARwFaaS9YPbeC"
+        },
+        {
+          "name": "token_messenger_minter_program",
+          "address": "CCTPV2vPZJS2u2BBsUoscuikbYjnpFmbFsvVuJdgUMQe"
+        },
+        {
+          "name": "message_transmitter",
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  109,
+                  101,
+                  115,
+                  115,
+                  97,
+                  103,
+                  101,
+                  95,
+                  116,
+                  114,
+                  97,
+                  110,
+                  115,
+                  109,
+                  105,
+                  116,
+                  116,
+                  101,
+                  114
+                ]
+              }
+            ],
+            "program": {
+              "kind": "const",
+              "value": [
+                166,
+                95,
+                200,
+                28,
+                225,
+                158,
+                220,
+                210,
+                210,
+                195,
+                64,
+                176,
+                47,
+                166,
+                27,
+                225,
+                213,
+                186,
+                221,
+                225,
+                89,
+                40,
+                51,
+                221,
+                249,
+                32,
+                9,
+                216,
+                207,
+                104,
+                84,
+                85
+              ]
+            }
+          }
+        },
+        {
+          "name": "used_nonce",
+          "writable": true
+        },
+        {
+          "name": "transmitter_authority"
+        },
+        {
+          "name": "transmitter_event_authority"
+        },
+        {
+          "name": "token_messenger"
+        },
+        {
+          "name": "remote_token_messenger"
+        },
+        {
+          "name": "token_minter"
+        },
+        {
+          "name": "local_token",
+          "writable": true
+        },
+        {
+          "name": "token_pair"
+        },
+        {
+          "name": "fee_recipient_token_account",
+          "writable": true
+        },
+        {
+          "name": "custody_token_account",
+          "writable": true
+        },
+        {
+          "name": "receiver_event_authority"
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "nonce",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "message",
+          "type": "bytes"
+        },
+        {
+          "name": "attestation",
+          "type": "bytes"
+        }
+      ]
+    },
+    {
       "name": "recover_stuck_custody",
       "discriminator": [
         9,
@@ -590,6 +948,9 @@
     },
     {
       "name": "verify_cctp_mint",
+      "docs": [
+        "Legacy path for previously received burns with a still-valid attestation."
+      ],
       "discriminator": [
         179,
         195,
@@ -681,7 +1042,7 @@
         {
           "name": "used_nonce",
           "docs": [
-            "seeds + owner; proves the mint executed. Parsed exact-layout in-body."
+            "seeds + owner; proves nonce consumption. Parsed exact-layout in-body."
           ],
           "pda": {
             "seeds": [

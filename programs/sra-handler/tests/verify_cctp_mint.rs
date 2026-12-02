@@ -1,13 +1,9 @@
-//! CCTP destination mint verification (`verify_cctp_mint`).
+//! CCTP destination verification: legacy proof and atomic receive preconditions.
 //!
-//! The adapter records a `VerifiedFill` only after two independent proofs:
-//! Circle's attestation re-verifies over `keccak256(message)` against the
-//! live attester set (binding the caller-supplied bytes), and the pinned
-//! `["used_nonce", nonce]` receipt proves `receive_message` executed. The
-//! bound header/body fields are then cross-checked against the committed
-//! route. No mock program backs any of this — verification only reads
-//! accounts, so tests plant the transmitter-owned state via `set_account`
-//! and sign attestations with a dev secp256k1 key.
+//! Legacy verification requires both a currently valid Circle attestation of
+//! the supplied bytes and a pinned receipt for the nonce. This suite plants
+//! those accounts. The actual receive CPI, vault credit and key rotation are
+//! exercised against both genuine Circle programs in `dest_e2e_surfpool`.
 
 mod common;
 
@@ -23,6 +19,7 @@ use solana_signer::Signer;
 use solana_transaction_error::TransactionError;
 use sra_cctp_adapter::utils::message::{TestBurnMessage, BURN_BODY_LEN, HEADER_LEN};
 use sra_cctp_adapter::CctpAdapterError;
+use sra_common::constants::{CCTP_MESSAGE_TRANSMITTER_V2_ID, CCTP_TOKEN_MESSENGER_MINTER_V2_ID};
 use sra_common::types::ManageRouteParams;
 
 const AMOUNT: u64 = 4_000_000;
@@ -66,6 +63,21 @@ impl Dest {
     /// The canonical verifiable message: used nonce `NONCE`, no executed fee.
     fn canonical(&self) -> TestBurnMessage {
         sample_cctp_message(NONCE, &self.route, &self.mint, AMOUNT, MAX_FEE, 0)
+    }
+
+    fn atomic_message(&self) -> (TestBurnMessage, sra_cctp_adapter::accounts::ReceiveCctpMint) {
+        let mut message = self.canonical();
+        let accounts = receive_cctp_mint_accounts(
+            self.payer.pubkey(),
+            self.route,
+            self.mint,
+            &NONCE,
+            message.source_domain,
+            &message.burn_token,
+            Pubkey::new_unique(),
+        );
+        message.destination_caller = accounts.destination_caller;
+        (message, accounts)
     }
 
     /// Sign `bytes` with the enabled attester and submit `verify_cctp_mint`
@@ -134,13 +146,148 @@ fn verify_cctp_mint_fee_executed_reduces_delivered_amount() {
     plant_used_nonce(&mut svm, NONCE, true);
 
     let mut message = dest.canonical();
+    message.destination_caller = dest.owner.pubkey(); // valid legacy receive by a designated caller
     message.fee_executed = 17;
     dest.verify(&mut svm, &message)
-        .expect("fee-bearing mint should verify");
+        .expect("fee-bearing legacy mint with a nonzero caller should still verify");
 
     let vf = fetch_cctp_verified_fill(&svm, &derive_cctp_verified_fill_pda(&NONCE).0);
     assert_eq!(vf.amount, AMOUNT - 17, "delivered = amount − fee_executed");
     assert_eq!(vf.expected_amount, AMOUNT - MAX_FEE);
+}
+
+#[test]
+fn receive_cctp_mint_pins_programs_caller_and_vault() {
+    let mut svm = setup_svm();
+    let dest = setup(&mut svm);
+    // These cases must all reject before the CPI. The destination suite only
+    // needs an executable placeholder at the real transmitter address here.
+    let placeholder = svm.get_account(&CCTP_TOKEN_MESSENGER_MINTER_V2_ID).unwrap();
+    svm.set_account(CCTP_MESSAGE_TRANSMITTER_V2_ID, placeholder)
+        .unwrap();
+    let (mut message, accounts) = dest.atomic_message();
+    let signed = |msg: &TestBurnMessage| {
+        let bytes = msg.encode();
+        let proof = sign_attestation(&bytes, &[&dest.attester]);
+        receive_cctp_mint_ix(&accounts, NONCE, bytes, proof)
+    };
+    let other_mint = create_mint(&mut svm, &dest.payer, &dest.payer.pubkey(), 6);
+    let other_vault = create_ata(&mut svm, &dest.payer, &dest.route, &other_mint);
+    let other_caller = derive_destination_caller(&Pubkey::new_unique());
+    for (from, to, expected) in [
+        (
+            accounts.message_transmitter_program,
+            anchor_spl::token::ID,
+            ErrorCode::ConstraintAddress,
+        ),
+        (
+            accounts.token_messenger_minter_program,
+            anchor_spl::token::ID,
+            ErrorCode::ConstraintAddress,
+        ),
+        (
+            accounts.message_transmitter,
+            Pubkey::new_unique(),
+            ErrorCode::ConstraintSeeds,
+        ),
+        (
+            accounts.destination_caller,
+            other_caller,
+            ErrorCode::ConstraintSeeds,
+        ),
+        (
+            accounts.route_vault,
+            other_vault,
+            ErrorCode::ConstraintAssociated,
+        ),
+    ] {
+        let mut ix = signed(&message);
+        ix.accounts
+            .iter_mut()
+            .find(|meta| meta.pubkey == from)
+            .unwrap()
+            .pubkey = to;
+        assert_eq!(
+            send_ix_expect_err(&mut svm, ix, &dest.payer, &[], "substituted account"),
+            anchor_error(expected)
+        );
+    }
+    let mut wrong_recipient = message.clone();
+    let mut bytes = message.mint_recipient.to_bytes();
+    bytes[0] ^= 0x01; // Same low 20 bytes must not match a different Solana vault.
+    wrong_recipient.mint_recipient = Pubkey::new_from_array(bytes);
+    assert_eq!(
+        send_ix_expect_err(
+            &mut svm,
+            signed(&wrong_recipient),
+            &dest.payer,
+            &[],
+            "full 32-byte mint recipient required"
+        ),
+        adapter_error(CctpAdapterError::MintRecipientMismatch)
+    );
+    message.destination_caller = other_caller;
+    assert_eq!(
+        send_ix_expect_err(
+            &mut svm,
+            signed(&message),
+            &dest.payer,
+            &[],
+            "wrong route's caller"
+        ),
+        anchor_error(ErrorCode::RequireKeysEqViolated)
+    );
+    assert!(svm.get_account(&accounts.verified_fill).is_none());
+    assert!(svm.get_account(&accounts.used_nonce).is_none());
+    assert_eq!(fetch_token_balance(&svm, &accounts.route_vault), 0);
+}
+
+#[test]
+fn receive_cctp_mint_requires_fresh_vault_credit() {
+    let mut svm = setup_svm();
+    let dest = setup(&mut svm);
+    let (message, accounts) = dest.atomic_message();
+    mint_to(
+        &mut svm,
+        &dest.payer,
+        &dest.payer,
+        &dest.mint,
+        &accounts.route_vault,
+        AMOUNT,
+    );
+    assert_eq!(fetch_token_balance(&svm, &accounts.route_vault), AMOUNT);
+
+    // This VM alone substitutes a successful no-op for Circle. Native builtins
+    // must consume at least one CU; the stub never touches any account.
+    svm.add_builtin(CCTP_MESSAGE_TRANSMITTER_V2_ID, |program, name| {
+        program.register_function(
+            name,
+            (
+                |mut handle, _, _, _, _, _| {
+                    // SAFETY: this callback holds the only VM handle during the call.
+                    unsafe {
+                        handle.with_vm(|vm| {
+                            vm.context().compute_meter.consume_checked(1).unwrap();
+                            vm.program_result = Ok(0).into();
+                        })
+                    };
+                },
+                |_| {},
+            ),
+        )
+    });
+    let bytes = message.encode();
+    let proof = sign_attestation(&bytes, &[&dest.attester]);
+    let ix = receive_cctp_mint_ix(&accounts, NONCE, bytes, proof);
+    let err = send_ix_with_meta(&mut svm, ix, &dest.payer, &[])
+        .expect_err("a successful receive without new vault credit must not record a fill");
+    assert!(err
+        .meta
+        .logs
+        .contains(&format!("Program {CCTP_MESSAGE_TRANSMITTER_V2_ID} success")));
+    assert_eq!(err.err, anchor_error(ErrorCode::RequireEqViolated));
+    assert!(svm.get_account(&accounts.verified_fill).is_none());
+    assert_eq!(fetch_token_balance(&svm, &accounts.route_vault), AMOUNT);
 }
 
 #[test]

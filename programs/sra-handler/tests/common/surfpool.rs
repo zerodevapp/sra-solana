@@ -6,8 +6,7 @@
 //! real USDC. Everything here is transport plumbing: readiness/deploy
 //! polling, native-v1 transaction submission with inline addresses and
 //! TransactionConfig resource limits, Surfpool cheat-code RPC, log retrieval,
-//! and the CCTP fork setup (attester takeover + the keeper-reference
-//! `receive_message` builder).
+//! and the CCTP fork setup (attester takeover + the legacy direct-receive builder).
 //!
 //! Serialization: the suites live in separate test binaries, i.e. separate
 //! processes, so an in-process mutex cannot serialize them. [`surfpool_lock`]
@@ -28,19 +27,18 @@ use solana_pubkey::Pubkey;
 use solana_rpc_client::rpc_client::RpcClient;
 use solana_signature::Signature;
 use solana_signer::Signer;
-use solana_system_interface::program as system_program;
 use solana_transaction::versioned::VersionedTransaction;
 use sra_cctp_adapter::utils::cctp_state::{
     deserialize_message_transmitter, MESSAGE_TRANSMITTER_DISCRIMINATOR,
 };
 use sra_common::{
-    constants::{CCTP_MESSAGE_TRANSMITTER_V2_ID, CCTP_TOKEN_MESSENGER_MINTER_V2_ID, USDC_MINT},
+    constants::{CCTP_TOKEN_MESSENGER_MINTER_V2_ID, USDC_MINT},
     instruction_data::encode_anchor_instruction_data,
     types::FeeConfig,
 };
 use std::{env, error::Error, path::PathBuf, thread::sleep, time::Duration};
 
-use super::cctp::{derive_transmitter_state_pda, derive_used_nonce_pda};
+use super::cctp::derive_transmitter_state_pda;
 use super::v1::{build_v1_transaction, DEFAULT_V1_CONFIG};
 use super::{
     derive_ata, derive_fee_config_pda, initialize_fee_config_ix, set_fee_recipient_ix,
@@ -452,64 +450,37 @@ struct ReceiveMessageParams {
 }
 
 /// The real MessageTransmitter v2 `receive_message` instruction for a USDC
-/// burn message — the KEEPER REFERENCE account list. Fixed transmitter
-/// accounts first (`payer` is also the permissionless `caller`), then the
-/// `handle_receive_finalized_message` remaining accounts exactly as Circle's
-/// client encodes them. The `remote_token_messenger` / `token_pair` seeds
-/// encode `remote_domain` as DECIMAL-STRING bytes; `remote_usdc` is the
-/// source chain's USDC address, zero-padded to 32 bytes.
+/// burn message. The paying wallet is the direct caller, NOT the adapter PDA.
+/// This is the legacy/split path and a negative control for caller-bound burns.
 pub fn receive_message_ix(
-    payer: &Pubkey,
-    nonce: [u8; 32],
+    a: &sra_cctp_adapter::accounts::ReceiveCctpMint,
     message: Vec<u8>,
     attestation: Vec<u8>,
-    remote_domain: u32,
-    remote_usdc: [u8; 32],
-    recipient_token_account: &Pubkey,
 ) -> Instruction {
-    let tmm = CCTP_TOKEN_MESSENGER_MINTER_V2_ID;
-    let transmitter = CCTP_MESSAGE_TRANSMITTER_V2_ID;
-    let domain_seed = remote_domain.to_string();
-    let find = |seeds: &[&[u8]], program: &Pubkey| Pubkey::find_program_address(seeds, program).0;
     Instruction {
-        program_id: transmitter,
+        program_id: a.message_transmitter_program,
         accounts: vec![
-            AccountMeta::new(*payer, true),
-            AccountMeta::new_readonly(*payer, true), // caller (permissionless receive)
-            AccountMeta::new_readonly(
-                find(
-                    &[b"message_transmitter_authority", tmm.as_ref()],
-                    &transmitter,
-                ),
-                false,
-            ),
-            AccountMeta::new_readonly(derive_transmitter_state_pda(), false),
-            AccountMeta::new(derive_used_nonce_pda(&nonce), false),
-            AccountMeta::new_readonly(tmm, false), // receiver program
-            AccountMeta::new_readonly(system_program::ID, false),
-            AccountMeta::new_readonly(find(&[b"__event_authority"], &transmitter), false),
-            AccountMeta::new_readonly(transmitter, false),
+            AccountMeta::new(a.payer, true),
+            AccountMeta::new_readonly(a.payer, true),
+            AccountMeta::new_readonly(a.transmitter_authority, false),
+            AccountMeta::new_readonly(a.message_transmitter, false),
+            AccountMeta::new(a.used_nonce, false),
+            AccountMeta::new_readonly(a.token_messenger_minter_program, false),
+            AccountMeta::new_readonly(a.system_program, false),
+            AccountMeta::new_readonly(a.transmitter_event_authority, false),
+            AccountMeta::new_readonly(a.message_transmitter_program, false),
             // remaining accounts → handle_receive_finalized_message
-            AccountMeta::new_readonly(find(&[b"token_messenger"], &tmm), false),
-            AccountMeta::new_readonly(
-                find(&[b"remote_token_messenger", domain_seed.as_bytes()], &tmm),
-                false,
-            ),
-            AccountMeta::new(find(&[b"token_minter"], &tmm), false),
-            AccountMeta::new(find(&[b"local_token", USDC_MINT.as_ref()], &tmm), false),
-            AccountMeta::new_readonly(
-                find(
-                    &[b"token_pair", domain_seed.as_bytes(), remote_usdc.as_ref()],
-                    &tmm,
-                ),
-                false,
-            ),
-            AccountMeta::new(cctp_fee_recipient_ata(), false),
-            AccountMeta::new(*recipient_token_account, false),
-            AccountMeta::new(find(&[b"custody", USDC_MINT.as_ref()], &tmm), false),
-            AccountMeta::new_readonly(anchor_spl::token::ID, false),
-            AccountMeta::new_readonly(find(&[b"__event_authority"], &tmm), false),
-            AccountMeta::new_readonly(tmm, false),
+            AccountMeta::new_readonly(a.token_messenger, false),
+            AccountMeta::new_readonly(a.remote_token_messenger, false),
+            AccountMeta::new(a.token_minter, false),
+            AccountMeta::new(a.local_token, false),
+            AccountMeta::new_readonly(a.token_pair, false),
+            AccountMeta::new(a.fee_recipient_token_account, false),
+            AccountMeta::new(a.route_vault, false),
+            AccountMeta::new(a.custody_token_account, false),
+            AccountMeta::new_readonly(a.token_program, false),
+            AccountMeta::new_readonly(a.receiver_event_authority, false),
+            AccountMeta::new_readonly(a.token_messenger_minter_program, false),
         ],
         data: encode_anchor_instruction_data(
             "receive_message",

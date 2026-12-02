@@ -26,6 +26,17 @@ pub mod sra_cctp_adapter {
         instructions::recover_custody::handler(ctx)
     }
 
+    /// Receive an unused PDA-bound or zero-caller burn and record its credit atomically.
+    pub fn receive_cctp_mint(
+        ctx: Context<ReceiveCctpMint>,
+        nonce: [u8; 32],
+        message: Vec<u8>,
+        attestation: Vec<u8>,
+    ) -> Result<()> {
+        instructions::receive_mint::handler(ctx, nonce, message, attestation)
+    }
+
+    /// Legacy path for previously received burns with a still-valid attestation.
     pub fn verify_cctp_mint(
         ctx: Context<VerifyCctpMint>,
         nonce: [u8; 32],

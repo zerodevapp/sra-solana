@@ -25,13 +25,19 @@ Three core on-chain programs plus a shared crate, plus test-only mocks:
 | ------------------------ | ------------------------------------------------------------------------------------------------------ |
 | `sra-handler`            | Bridge- and target-agnostic. Source: passive-vault policy validation, fee collection, adapter custody handoff, and routing-event emission. Destination: fill finalization, action execution, recovery. Also hosts fee administration. |
 | `sra-across-adapter`     | Across-specific. Source: builds the canonical EVM ABI message + CPIs into Across `deposit_now`. Destination: reads `FillStatusAccount` and produces a `VerifiedFill`. |
-| `sra-cctp-adapter`       | CCTP v2-specific. Source: validates the CCTP quote/domain/finality contract and burns canonical USDC through `deposit_for_burn`. Destination: re-verifies Circle's attestation and the executed-mint receipt, then produces a `VerifiedFill`. |
+| `sra-cctp-adapter`       | Burns native USDC for native USDC. On arrival it records the route vault's credit during Circle's receive; it can also verify a mint received separately. |
 | `sra-common`             | Shared types, trigger/adapter wire contracts, PDA seeds, constants, errors, and the manual ABI encoder. `declare_id!` matches `sra-handler`'s ID so handler-owned `#[account]` types deserialize correctly across programs. |
 | `mock-cctp`              | Test-only CCTP v2 stand-in used by the LiteSVM source tests. |
 | `mock-spoke-pool`        | Test-only minimal Across SVM SpokePool mock used by the LiteSVM/Surfpool tests. |
 | `mock-swap`              | Test-only swap target used to exercise the destination verified-CPI engine. |
 
-A source-side deposit is a 2-IX transaction: handler `trigger` followed by either `execute_deposit_across` or `execute_deposit_cctp`. The configured initiator authorizes `trigger`; the owner does not sign. `trigger` spends tokens already held in the SRA vault, and the paired instructions bind each other through the Instructions sysvar so neither can execute in isolation. The destination-side fill follows the same two-instruction pattern (`verify_across_fill` or `verify_cctp_mint`, then `finalize_fill`), after which `execute_actions` runs the route's committed actions. `verify_cctp_mint` runs after CCTP `receive_message` has minted USDC into the route vault.
+A source-side deposit is a 2-IX transaction: handler `trigger` followed by either `execute_deposit_across` or `execute_deposit_cctp`. The configured initiator authorizes `trigger`; the owner does not sign. The paired instructions bind each other through the Instructions sysvar.
+
+For inbound CCTP, set `destinationCaller` on the origin burn to the PDA derived under `sra_cctp_adapter` from `[b"destination_caller", route_pubkey_bytes]`. Keep `mintRecipient` set to the route vault ATA. Any relayer can submit `receive_cctp_mint(nonce, message, attestation)`; Circle's receive and the adapter's `VerifiedFill` succeed or roll back together. `finalize_fill` can run after an attester rotation, followed by `execute_actions` as usual.
+
+**Origin support:** [`sra-stx` master](https://github.com/zerodevapp/sra-stx/blob/d9cf4c052601b12c66594402dbcaefdb6ed4067c/src/adapter/CCTPAdapter.sol#L112-L131) rejects Solana before burning. The [Solana adapter branch](https://github.com/zerodevapp/sra-stx/blob/40b5fc6055bed2a3fc504a44fae548361aae8d20/src/adapter/CCTPAdapter.sol#L78-L119) adds domain 5 but sends a zero caller. Those burns can use `receive_cctp_mint`, but anyone can redeem them directly first. To guarantee atomic evidence, call Circle's `depositForBurn` with the route's caller PDA or use an origin adapter that does so.
+
+For separately redeemed burns, use `verify_cctp_mint` with the original executed message and a currently valid Circle attestation over those bytes. If none is available, reconcile that delivery; there is no balance-only recovery.
 
 Repository-constructed application and test transactions use native transaction v1 with inline account addresses and explicit `TransactionConfig` compute-unit and loaded-account-data limits. Every supported source and destination shape fits within 4,096 serialized bytes and 64 inline addresses without Address Lookup Tables. `create_route` caps a route's `VerifiedCpi` templates at 42 slots in total, so four actions at the cap with 256 bytes of runtime data each measure 4,088 bytes and 56 addresses; the maximum four-`VerifiedCpi` envelope (6,926 bytes, 142 addresses) is rejected at route creation. Stock Anchor/Solana loader deployment remains the sole repository-controlled legacy transaction exception.
 
@@ -190,7 +196,7 @@ Destination-side handler:
 - [x] `execute_actions` / `recover_funds` / `retry_actions`
 - [x] Across adapter `verify_across_fill`
 - [x] Across adapter `verify_across_fill_after_close`
-- [x] CCTP v2 adapter `verify_cctp_mint`
+- [x] CCTP v2 adapter `receive_cctp_mint` / legacy `verify_cctp_mint`
 
 Shared:
 
