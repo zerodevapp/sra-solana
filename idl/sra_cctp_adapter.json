@@ -1315,7 +1315,7 @@
               {
                 "name": "input_mint",
                 "docs": [
-                  "Token spent from the vault (usually `expected_mint`)."
+                  "Token spent from the vault; must equal the route's `expected_mint`."
                 ],
                 "type": "pubkey"
               },

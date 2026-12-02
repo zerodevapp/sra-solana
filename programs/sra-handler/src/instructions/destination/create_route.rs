@@ -7,7 +7,7 @@ use sra_common::{
     constants::MAX_ADAPTERS,
     errors::SraError,
     seeds::{route_config_hash as compute_route_config_hash, SEED_EXECUTION, SEED_SRA_ROUTE},
-    types::{validate_action_config, CreateRouteParams, SolanaSraRoute},
+    types::{validate_action_config, CreateRouteParams, SolanaAction, SolanaSraRoute},
 };
 
 use crate::events::RouteCreated;
@@ -61,8 +61,18 @@ pub(crate) fn handler(
 ) -> Result<()> {
     // Fail-fast validation before any hashing or adapter I/O: action-config
     // bounds + per-variant checks (combined bps == 100%, non-zero keys,
-    // template pinning, oracle refused), then the adapter-list bound.
+    // template pinning, oracle refused).
     validate_action_config(&params.action_config)?;
+    // Every CPI spends from the same vault, which holds only expected_mint.
+    for action in &params.action_config {
+        if let SolanaAction::VerifiedCpi { input_mint, .. } = action {
+            require_keys_eq!(
+                *input_mint,
+                params.expected_mint,
+                SraError::InvalidInputMint
+            );
+        }
+    }
     require!(
         params.allowed_adapters.len() <= MAX_ADAPTERS,
         SraError::TooManyAdapters
