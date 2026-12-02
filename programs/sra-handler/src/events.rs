@@ -134,13 +134,13 @@ pub struct FillFinalized {
     pub finalized_at: i64,
 }
 
-/// Emitted by `recover_funds` when the execution vault is drained to the owner.
+/// Emitted by `recover_funds` when the selected fill is returned to the owner.
 #[event]
 pub struct FundsRecovered {
     pub route: Pubkey,
     pub owner: Pubkey,
     pub fill_id: [u8; 32],
-    /// Amount drained to the owner.
+    /// The recovered receipt's finalized amount.
     pub amount: u64,
 }
 

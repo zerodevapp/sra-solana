@@ -3953,7 +3953,7 @@
     {
       "name": "FundsRecovered",
       "docs": [
-        "Emitted by `recover_funds` when the execution vault is drained to the owner."
+        "Emitted by `recover_funds` when the selected fill is returned to the owner."
       ],
       "type": {
         "kind": "struct",
@@ -3978,7 +3978,7 @@
           {
             "name": "amount",
             "docs": [
-              "Amount drained to the owner."
+              "The recovered receipt's finalized amount."
             ],
             "type": "u64"
           }
