@@ -67,6 +67,84 @@ fn passive_cctp_happy_path() {
         extract_anchor_event::<sra_cctp_adapter::events::CctpDepositExecuted>(&metadata.logs)
             .unwrap();
     assert_eq!(executed.nonce, 0);
+    assert_eq!(executed.destination_domain, 3);
+    assert_eq!(executed.target_token, dest_e2e::ARBITRUM_USDC);
+}
+
+#[test]
+fn passive_cctp_requires_native_usdc_and_its_decimals() {
+    // The owner commits Arbitrum USDC in both cases: wrong asset on Base,
+    // right asset with understated decimals on Arbitrum. Both pass trigger.
+    for (chain, decimals) in [(8_453, 6), (42_161, 5)] {
+        let mut svm = setup_svm();
+        let fx = PassiveFixture::new_with_target_chain(&mut svm, chain);
+        if decimals != 6 {
+            setup_address_book_entry(
+                &mut svm,
+                &fx.payer,
+                &fx.owner,
+                &fx.address_book_root,
+                &fx.source_mint,
+                chain,
+                fx.target_token,
+                decimals,
+            );
+        }
+        let mut params = sample_prepare_params(fx.target_token);
+        params.target_chain_id = chain;
+        let (trigger, execute, event) =
+            cctp_pair(&fx, params.clone(), cctp_params_for(&params), None);
+        let error = assert_rejected_unchanged(
+            &mut svm,
+            &fx,
+            &[trigger, execute],
+            &[&fx.initiator, &event],
+            Some(event.pubkey()),
+            "invalid destination asset",
+        );
+        assert_eq!(
+            error,
+            TransactionError::InstructionError(
+                1,
+                InstructionError::Custom(CctpAdapterError::InvalidDestinationUsdc.into())
+            )
+        );
+    }
+}
+
+#[test]
+fn passive_cctp_requires_the_triggers_address_book_entry() {
+    let mut svm = setup_svm();
+    let fx = PassiveFixture::new(&mut svm);
+    let other_entry = setup_address_book_entry(
+        &mut svm,
+        &fx.payer,
+        &fx.owner,
+        &fx.address_book_root,
+        &fx.source_mint,
+        fx.target_chain_id,
+        evm_bytes32(0xAB),
+        6,
+    );
+    let params = sample_prepare_params(fx.target_token);
+    let (trigger, mut execute, event) =
+        cctp_pair(&fx, params.clone(), cctp_params_for(&params), None);
+    execute.accounts.last_mut().unwrap().pubkey = other_entry;
+    let error = assert_rejected_unchanged(
+        &mut svm,
+        &fx,
+        &[trigger, execute],
+        &[&fx.initiator, &event],
+        Some(event.pubkey()),
+        "wrong address book entry",
+    );
+    assert_eq!(
+        error,
+        TransactionError::InstructionError(
+            1,
+            InstructionError::Custom(anchor_lang::error::ErrorCode::ConstraintSeeds as u32)
+        )
+    );
 }
 
 #[test]

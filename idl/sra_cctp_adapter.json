@@ -315,6 +315,12 @@
         {
           "name": "system_program",
           "address": "11111111111111111111111111111111"
+        },
+        {
+          "name": "address_book_entry",
+          "docs": [
+            "Same handler-owned entry whose decimals set the paired trigger's slippage floor."
+          ]
         }
       ],
       "args": [
@@ -975,6 +981,11 @@
       "code": 6014,
       "name": "FeeExceedsMaxFee",
       "msg": "Executed fee exceeds max fee, or max fee is not below the amount"
+    },
+    {
+      "code": 6015,
+      "name": "InvalidDestinationUsdc",
+      "msg": "Destination token must be native USDC with six decimals on the target chain"
     }
   ],
   "types": [
@@ -997,6 +1008,55 @@
                 }
               }
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "AddressBookEntry",
+      "docs": [
+        "Per-address-book-root owner-managed (source_mint, chain, target_token) -> decimals registry.",
+        "`target_decimals = 0` is a tombstone/disabled entry, mirroring zeroed EVM TokenInfo.",
+        "PDA seeds: [\"address_book\", address_book_root, source_mint, chain_id.to_le_bytes(), target_token]"
+      ],
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "address_book_root",
+            "type": "pubkey"
+          },
+          {
+            "name": "source_mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "target_chain_id",
+            "type": "u64"
+          },
+          {
+            "name": "target_token",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "target_decimals",
+            "docs": [
+              "Decimals of `target_token` on the target chain. Serves three roles:",
+              "(a) canonical record for downstream amount math, (b) EVM-parity",
+              "existence sentinel, (c) tombstone marker when `0`. Tokens with 0",
+              "real decimals are not representable here — not a concern for USDC",
+              "and other bridgeable tokens, but worth knowing."
+            ],
+            "type": "u8"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
           }
         ]
       }

@@ -6012,6 +6012,7 @@ dependencies = [
  "anchor-lang",
  "anchor-spl",
  "hex",
+ "hex-literal",
  "serde_json",
  "solana-keccak-hasher 2.2.1",
  "solana-program",
