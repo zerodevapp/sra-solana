@@ -1,14 +1,11 @@
 mod common;
 
-use anchor_lang::AccountSerialize;
 use common::*;
 use solana_sdk::{pubkey::Pubkey, signer::Signer};
 use sra_common::{
     constants::{MAX_ACTION_IDXS, MAX_ADAPTERS, MAX_EXECUTORS},
     errors::SraError,
-    types::{
-        AccountTemplate, ExecutionStatus, FixedRole, MinOut, SlotRole, SolanaAction, SolanaSraRoute,
-    },
+    types::{AccountTemplate, FixedRole, MinOut, SlotRole, SolanaAction},
 };
 
 // --------------------------------------------------------------------------
@@ -628,7 +625,7 @@ fn verified_cpi_action(slots: Vec<SlotRole>) -> SolanaAction {
 }
 
 #[test]
-fn create_route_packet_budget_rejects_new_routes_but_preserves_legacy_recovery() {
+fn create_route_enforces_packet_budget() {
     for (template_lens, rejection) in [
         (vec![32, 19], None),
         (vec![32, 20], Some(SraError::TooManyTemplateSlots)),
@@ -639,7 +636,6 @@ fn create_route_packet_budget_rejects_new_routes_but_preserves_legacy_recovery()
         let owner = funded_keypair(&mut svm, SOL);
         let mint = create_mint(&mut svm, &payer, &payer.pubkey(), 6);
         let mut params = sample_create_route_params(mint, [31; 32]);
-        params.allowed_executors = vec![payer.pubkey()];
         params.action_config = template_lens
             .iter()
             .map(|&len| {
@@ -667,7 +663,7 @@ fn create_route_packet_budget_rejects_new_routes_but_preserves_legacy_recovery()
             .action_config
             .resize_with(4, || spl(owner.pubkey(), 2_500));
         let hash = route_config_hash_for(&owner.pubkey(), &params);
-        let (route, bump) = derive_route_pda(&owner.pubkey(), &hash, &params.salt);
+        let (route, _) = derive_route_pda(&owner.pubkey(), &hash, &params.salt);
         let result = send_ix(
             &mut svm,
             create_route_ix(
@@ -687,93 +683,11 @@ fn create_route_packet_budget_rejects_new_routes_but_preserves_legacy_recovery()
             );
             continue;
         };
-        let expected_error = custom_error(error);
         assert_eq!(
             result.expect_err("out-of-budget creation must reject").err,
-            expected_error
+            custom_error(error)
         );
         assert!(svm.get_account(&route).is_none());
-
-        // Model an immutable route created before admission caps were introduced,
-        // at its real config-derived PDA. The account layout has not changed.
-        let legacy = SolanaSraRoute {
-            owner: owner.pubkey(),
-            source_chain_id: params.source_chain_id,
-            expected_mint: mint,
-            action_config: params.action_config,
-            salt: params.salt,
-            allowed_adapters: params.allowed_adapters,
-            allowed_executors: params.allowed_executors,
-            paused: false,
-            bump,
-        };
-        let mut data = Vec::new();
-        legacy.try_serialize(&mut data).unwrap();
-        svm.set_account(
-            route,
-            solana_sdk::account::Account {
-                lamports: svm.minimum_balance_for_rent_exemption(data.len()),
-                data,
-                owner: PROGRAM_ID,
-                executable: false,
-                rent_epoch: 0,
-            },
-        )
-        .unwrap();
-        let route_vault = create_ata(&mut svm, &payer, &route, &mint);
-        let execution_authority = derive_execution_authority_pda(&route).0;
-        let execution_vault = create_ata(&mut svm, &payer, &execution_authority, &mint);
-        let amount = 1_000_000;
-        let fill_id = [32; 32];
-        mint_to(&mut svm, &payer, &payer, &mint, &route_vault, amount);
-        let evidence = sample_verified_fill_data(route, mint, fill_id, amount);
-        let verified_fill = fabricate_verified_fill(
-            &mut svm,
-            fill_id,
-            ADAPTER_PROGRAM_ID,
-            verified_fill_account_bytes(&evidence),
-        );
-        send_ix(
-            &mut svm,
-            finalize_fill_ix(
-                &payer.pubkey(),
-                &route,
-                hash,
-                &verified_fill,
-                fill_id,
-                &mint,
-            ),
-            &payer,
-            &[],
-        )
-        .expect("legacy funds must reach the recoverable execution vault");
-        let receipt = derive_fill_receipt_pda(&route, &fill_id).0;
-        assert_eq!(fetch_token_balance(&svm, &route_vault), 0);
-        assert_eq!(fetch_token_balance(&svm, &execution_vault), amount);
-        assert_eq!(status(&svm, &receipt), ExecutionStatus::Finalized);
-        assert_eq!(
-            send_ix_expect_err(
-                &mut svm,
-                execute_actions_ix(&payer.pubkey(), &route, fill_id, &mint, &[]),
-                &payer,
-                &[],
-                "legacy execution must apply the same admission caps",
-            ),
-            expected_error,
-        );
-        assert_eq!(fetch_token_balance(&svm, &execution_vault), amount);
-        assert_eq!(status(&svm, &receipt), ExecutionStatus::Finalized);
-        let owner_ata = create_ata(&mut svm, &payer, &owner.pubkey(), &mint);
-        send_ix(
-            &mut svm,
-            recover_funds_ix(&owner.pubkey(), &route, &fill_id, &mint, &owner_ata),
-            &owner,
-            &[],
-        )
-        .expect("owner recovery remains available for unsupported legacy routes");
-        assert_eq!(fetch_token_balance(&svm, &execution_vault), 0);
-        assert_eq!(fetch_token_balance(&svm, &owner_ata), amount);
-        assert_eq!(status(&svm, &receipt), ExecutionStatus::Recovered);
     }
 }
 

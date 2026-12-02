@@ -293,8 +293,6 @@ Flagged proactively so they are not mistaken for findings. Some are deliberate S
 
 **Before creating or funding a destination route:** construct the intended callee payloads, call `sra_common::types::validate_action_execution(actions, runtimes)` (or implement the same published limits in a non-Rust client), then compile and serialize the **complete** planned transaction, including signatures, quotes, actual ALTs and all compute-budget/setup instructions. Require at most 1,232 bytes and simulate the intended callee operation. Check every later fill's plan too: market-dependent routing data can grow. Route creation alone cannot establish compatibility with an arbitrary third-party program. This repository has no production destination client; downstream builders must enforce this pre-funding step. If the plan exceeds the supported budget, use a smaller supported action plan/new route before bridging, not a post-funding retry.
 
-**Existing-route rollout:** inventory deployed routes and stop new funding of shapes or required payloads outside these limits; immutable action configs must be recreated at a new route address. Finalization deliberately remains available for older routes so already-arrived funds can move from the route vault into the execution vault, which `recover_funds` drains to the owner. Do not pause a route with in-flight fills before they finalize: pause blocks finalization, though owner recovery itself remains available while paused. Reconcile in-flight fills, finalize and recover unsupported ones, then retire/pause the old route and redirect future funding. These are operator/client obligations; this change does not inventory or migrate live routes.
-
 ---
 
 ## 13. Building, testing, reproducing

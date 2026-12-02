@@ -174,8 +174,7 @@ pub(crate) fn run_committed_actions<'info>(
     verified_runtimes: &[VerifiedCpiRuntime],
 ) -> Result<ActionOutcome> {
     let action_config: &[SolanaAction] = &accounts.route.action_config;
-    // Also covers legacy routes and owner retries, before any funds move.
-    // Finalization and recovery deliberately do not apply this execution gate.
+    // Enforce the same budget for execution and owner retries before funds move.
     validate_action_execution(action_config, verified_runtimes)?;
 
     let route_key = accounts.route.key();
