@@ -4483,7 +4483,9 @@
           {
             "name": "inner_data",
             "docs": [
-              "The inner program's instruction data (relayer-built args)."
+              "The inner program's instruction data (relayer-built args). Aggregate limit:",
+              "512 bytes for a one-CPI route, 256 bytes shared by a two-CPI route. Clients",
+              "must check required payloads with `validate_action_execution` before funding."
             ],
             "type": "bytes"
           },

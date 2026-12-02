@@ -625,6 +625,73 @@ fn verified_cpi_action(slots: Vec<SlotRole>) -> SolanaAction {
 }
 
 #[test]
+fn create_route_enforces_packet_budget() {
+    for (template_lens, rejection) in [
+        (vec![32, 19], None),
+        (vec![32, 20], Some(SraError::TooManyTemplateSlots)),
+        (vec![4, 4, 4], Some(SraError::TooManyVerifiedCpiActions)),
+    ] {
+        let mut svm = setup_svm();
+        let payer = funded_keypair(&mut svm, 10 * SOL);
+        let owner = funded_keypair(&mut svm, SOL);
+        let mint = create_mint(&mut svm, &payer, &payer.pubkey(), 6);
+        let mut params = sample_create_route_params(mint, [31; 32]);
+        params.action_config = template_lens
+            .iter()
+            .map(|&len| {
+                let mut slots = vec![
+                    SlotRole::Fixed(FixedRole::SigningAuthority),
+                    SlotRole::Fixed(FixedRole::Source),
+                    SlotRole::Fixed(FixedRole::Destination),
+                    SlotRole::Fixed(FixedRole::OutputMint),
+                ];
+                slots.resize(len, SlotRole::Free);
+                let mut action = verified_cpi_action(slots);
+                if let SolanaAction::VerifiedCpi {
+                    input_mint,
+                    input_bps,
+                    ..
+                } = &mut action
+                {
+                    *input_mint = mint;
+                    *input_bps = 2_500;
+                }
+                action
+            })
+            .collect();
+        params
+            .action_config
+            .resize_with(4, || spl(owner.pubkey(), 2_500));
+        let hash = route_config_hash_for(&owner.pubkey(), &params);
+        let (route, _) = derive_route_pda(&owner.pubkey(), &hash, &params.salt);
+        let result = send_ix(
+            &mut svm,
+            create_route_ix(
+                &payer.pubkey(),
+                &owner.pubkey(),
+                params.clone(),
+                &[ADAPTER_PROGRAM_ID],
+            ),
+            &payer,
+            &[&owner],
+        );
+        let Some(error) = rejection else {
+            result.expect("51 slots and two CPIs are admitted");
+            assert_eq!(
+                fetch_route(&svm, &route).action_config,
+                params.action_config
+            );
+            continue;
+        };
+        assert_eq!(
+            result.expect_err("out-of-budget creation must reject").err,
+            custom_error(error)
+        );
+        assert!(svm.get_account(&route).is_none());
+    }
+}
+
+#[test]
 fn create_route_oracle_min_out_rejected() {
     // A committed oracle min-out could never execute; refuse before funds stage.
     let mut svm = setup_svm();
