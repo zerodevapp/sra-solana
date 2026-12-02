@@ -247,7 +247,7 @@ The owner-signed after-close fallback is an exception to item 1's live-status pr
   3. no `ProtocolFeeConfig` present → fee 0;
   4. otherwise: per-call override (if `allow_override`) → per-mint asset tier → default bps.
 - **Math:** `fee = floor(amount * bps / 10_000)` via a u128 intermediate. `MAX_FEE_BPS = 1000` (10%) is enforced at config-set time.
-- **Slippage floor:** `trigger` compares `output_amount` against the decimal-normalized floor derived from **`input_amount` minus the protocol fee**, with checked arithmetic and upward rounding. `MAX_SLIPPAGE_BPS = 10_000` (100%, no effective cap). CCTP separately requires its worst-case delivery, `net_input_amount - max_fee`, to cover `output_amount`.
+- **Slippage floor:** `trigger` computes the minimum from the net input after protocol fees and rounds up once in destination base units. `MAX_SLIPPAGE_BPS = 10_000` (100%, no effective cap). CCTP separately requires its worst-case delivery, `net_input_amount - max_fee`, to cover `output_amount`.
 
 Because the sponsor and disabled-fee paths short-circuit *before* the override bounds check, a sponsored deposit can never trip a "fee too high" error — this mirrors the EVM ordering deliberately.
 
