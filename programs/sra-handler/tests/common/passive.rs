@@ -58,6 +58,7 @@ impl PassiveFixture {
             50,
             vec![CCTP_ADAPTER_PROGRAM_ID],
             DEFAULT_TARGET_CHAIN_ID,
+            sample_target_token(),
         )
     }
 
@@ -67,13 +68,30 @@ impl PassiveFixture {
             allowed_slippage_bps,
             vec![CCTP_ADAPTER_PROGRAM_ID],
             DEFAULT_TARGET_CHAIN_ID,
+            sample_target_token(),
         )
     }
 
     /// Default CCTP fixture whose SRA commits to `target_chain_id` — e.g. a
     /// chain with no CCTP domain mapping, to exercise `UnsupportedChain`.
     pub fn new_with_target_chain(svm: &mut LiteSVM, target_chain_id: u64) -> Self {
-        Self::build_cctp(svm, 50, vec![CCTP_ADAPTER_PROGRAM_ID], target_chain_id)
+        Self::new_with_target(svm, target_chain_id, sample_target_token())
+    }
+
+    /// Default CCTP fixture whose SRA commits to `target_token` on
+    /// `target_chain_id`.
+    pub fn new_with_target(
+        svm: &mut LiteSVM,
+        target_chain_id: u64,
+        target_token: [u8; 32],
+    ) -> Self {
+        Self::build_cctp(
+            svm,
+            50,
+            vec![CCTP_ADAPTER_PROGRAM_ID],
+            target_chain_id,
+            target_token,
+        )
     }
 
     pub fn new_cctp_with_adapter_policy(
@@ -86,6 +104,7 @@ impl PassiveFixture {
             allowed_slippage_bps,
             allowed_adapters,
             DEFAULT_TARGET_CHAIN_ID,
+            sample_target_token(),
         )
     }
 
@@ -105,6 +124,7 @@ impl PassiveFixture {
             allowed_slippage_bps,
             vec![ADAPTER_PROGRAM_ID],
             DEFAULT_TARGET_CHAIN_ID,
+            sample_target_token(),
             target_decimals,
         )
     }
@@ -124,6 +144,7 @@ impl PassiveFixture {
             allowed_slippage_bps,
             allowed_adapters,
             DEFAULT_TARGET_CHAIN_ID,
+            sample_target_token(),
             6,
         )
     }
@@ -133,6 +154,7 @@ impl PassiveFixture {
         allowed_slippage_bps: u16,
         allowed_adapters: Vec<Pubkey>,
         target_chain_id: u64,
+        target_token: [u8; 32],
     ) -> Self {
         let payer = funded_keypair(svm, 100 * SOL);
         let source_mint = create_canonical_cctp_mint(svm, &payer);
@@ -144,6 +166,7 @@ impl PassiveFixture {
             allowed_slippage_bps,
             allowed_adapters,
             target_chain_id,
+            target_token,
             6,
         )
     }
@@ -156,6 +179,7 @@ impl PassiveFixture {
         allowed_slippage_bps: u16,
         allowed_adapters: Vec<Pubkey>,
         target_chain_id: u64,
+        target_token: [u8; 32],
         target_decimals: u8,
     ) -> Self {
         let owner = funded_keypair(svm, SOL);
@@ -177,7 +201,6 @@ impl PassiveFixture {
         }
 
         let address_book_root = init_address_book_root(svm, &payer, &owner);
-        let target_token = sample_target_token();
         let handler_data = SourceHandlerData {
             address_book_root,
             target_chain_id,
