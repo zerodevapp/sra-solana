@@ -26,7 +26,7 @@ fn passive_cctp_trigger_v1_transaction_size() {
         transaction.message.static_account_keys().len()
     );
     assert!(matches!(&transaction.message, VersionedMessage::V1(_)));
-    assert_eq!(size, 1_477);
+    assert_eq!(size, 1_478);
     assert_eq!(transaction.message.static_account_keys().len(), 28);
     assert!(size <= MAX_TRANSACTION_SIZE);
     assert!(!signer_keys(&transaction).contains(&fx.owner.pubkey()));

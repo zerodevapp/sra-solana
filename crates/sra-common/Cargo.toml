@@ -14,6 +14,7 @@ devnet = []
 [dependencies]
 anchor-lang = "=1.2.0"
 anchor-spl = "=1.2.0"
+hex-literal = "1"
 solana-program = "3.0.0"
 solana-keccak-hasher = "2.2.1"
 solana-sha256-hasher = "2.3.0"

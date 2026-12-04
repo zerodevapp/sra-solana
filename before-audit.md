@@ -51,7 +51,7 @@ sra_cctp_adapter    HBfktmY2oiAmP1m6baQAy9ACJ9uKuyTFyJtHdVYRBL4
 
 ### 3.1 Source: Solana → EVM
 
-One atomic native-v1 transaction contains handler `trigger` followed immediately by one adapter instruction. It uses inline account addresses and explicit `TransactionConfig` resource limits. The fee-disabled CCTP source canary is 1,477 serialized bytes with 28 addresses; enabling the optional fee-recipient account yields 1,509 bytes with 29 addresses. Both remain within the v1 limits without an Address Lookup Table.
+One atomic native-v1 transaction contains handler `trigger` followed immediately by one adapter instruction. It uses inline account addresses and explicit `TransactionConfig` resource limits. The fee-disabled CCTP source transaction is 1,478 serialized bytes with 28 addresses, within the v1 limits without an Address Lookup Table.
 
 1. **`trigger` (handler)**
    - Require the SRA to be active and the signer to equal the owner-configured `initiator`; the owner is not a per-deposit signer.
@@ -65,7 +65,7 @@ One atomic native-v1 transaction contains handler `trigger` followed immediately
 2. **One source adapter instruction**
    - Both adapters pin the previous instruction to handler `trigger`, including handler account slots, the adapter instruction-data hash, and recomputation of the adapter params from the attested `PrepareParams`.
    - **`execute_deposit_across`:** build the Across `deposit_now` args — the bytes32 routing fields pass through unchanged and the bridged `message` is **empty** — derive the Across delegate PDA, approve custody, and CPI Across `deposit_now`. Timing floors require `fill_deadline_offset ≥ 300s` and `exclusivity_period ≤ fill_deadline_offset`.
-   - **`execute_deposit_cctp`:** require the canonical USDC mint, a mapped CCTP destination domain, finality 1000 or 2000, and `net_input_amount - max_fee ≥ output_amount`; then burn the custody balance through CCTP v2 `deposit_for_burn`.
+   - **`execute_deposit_cctp`:** require Solana USDC, native USDC on the selected destination, six target decimals, finality 1000 or 2000, and `net_input_amount - max_fee ≥ output_amount`. The adapter takes the same read-only address-book entry as `trigger`, then burns the net amount through `deposit_for_burn`.
 
 Result: tokens enter the selected bridge and the EVM target flow continues. If the adapter instruction fails, the entire transaction rolls back, including fees, vault transfers, and nonce advancement. If funds have reached an adapter custody account and remain there, that adapter's owner-signed `recover_stuck_custody` can return them. The SRA owner can withdraw funds still in the source vault through `recover_source_vault`.
 
@@ -148,7 +148,7 @@ All gated by the `FeeConfig` **admin** (single key, transferable via a two-step 
 | Instruction | Who may call | Purpose / checks |
 | --- | --- | --- |
 | `execute_deposit_across` | Bound to the paired handler instruction | Mutual instruction attestation; Across timing floors; approve custody; CPI Across `deposit_now`. |
-| `execute_deposit_cctp` | Bound to the paired handler instruction | Mutual instruction attestation; canonical USDC; supported domain and finality; worst-case CCTP fee quote; CPI CCTP `deposit_for_burn`. |
+| `execute_deposit_cctp` | Bound to the paired handler instruction | Mutual instruction attestation; native USDC on both chains and six target decimals; supported domain and finality; worst-case CCTP fee quote; CPI CCTP `deposit_for_burn`. |
 | `recover_stuck_custody` (both source adapters) | SRA owner (signs) | Refund that adapter's stranded custody ATA to the owner; this does not withdraw the source SRA vault. |
 | `verify_across_fill` | **Permissionless** | Read Across fill status (must be `Filled`); reject ambiguous slow-fill amounts; re-derive relay hash; cross-check all routing fields and chain ID; mint `VerifiedFill` PDA. |
 | `verify_across_fill_after_close` | Route owner (signs) | After `fill_deadline`, require the canonical status PDA to be System-owned and empty; revalidate the relay and route before minting the ordinary `VerifiedFill`. |
@@ -233,7 +233,7 @@ The owner-signed after-close fallback is an exception to item 1's live-status pr
 - **Chain ID.** `SOLANA_CHAIN_ID = 34_268_394_551_451` (Across's SVM chain identifier). It is bound into every relay hash and every signed quote. It must match the Across SVM SpokePool's configured chain ID. (An earlier incorrect value was fixed; confirm the constant, not any external doc.)
 - **EVM wire words** (`sra-common/src/abi.rs`). Exposes a single helper, `u256_from_u64`, which produces the big-endian 32-byte word for the Across `output_amount` wire field. There is **no SRA message encoder**: the Across deposit carries an **empty message envelope** (the destination executes via its own instructions, not an EVM callback), while `recipient` is identity-committed in the SRA config hash and transmitted directly as the Across destination recipient.
 - **Across SpokePool** is pinned by `ACROSS_SPOKE_POOL_ID` (`DLv3NggMiSaef97YCkew5xKUHDh13tVGZ7tydt3ZeAru`).
-- **CCTP.** `cctp_domain_for_chain` / `chain_id_for_cctp_domain` map the 12 supported EVM chain IDs to CCTP domains (mainnet only; BNB is omitted because CCTP v2 there is USYC-only). They are scalar `match`es on purpose; see the comment on `cctp_domain_for_chain`. `CCTP_MESSAGE_TRANSMITTER_V2_ID`, `CCTP_TOKEN_MESSENGER_MINTER_V2_ID`, and `USDC_MINT` pin the programs and the source mint. The adapter reads CCTP v2 messages at fixed big-endian offsets (148-byte header, 228-byte burn body, then optional hook data); u64 money fields sit in 32-byte slots whose top 24 bytes must be zero.
+- **CCTP.** `cctp_destination` maps each of the 12 supported mainnet EVM chain IDs to a Circle domain and native USDC address; `chain_id_for_cctp_domain` resolves the inbound chain. BNB is omitted because CCTP v2 there is USYC-only. `CCTP_MESSAGE_TRANSMITTER_V2_ID`, `CCTP_TOKEN_MESSENGER_MINTER_V2_ID`, and `USDC_MINT` pin the programs and the Solana mint. The adapter reads CCTP v2 messages at fixed big-endian offsets (148-byte header, 228-byte burn body, then optional hook data); u64 money fields sit in 32-byte slots whose top 24 bytes must be zero.
 
 ---
 

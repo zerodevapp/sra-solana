@@ -261,7 +261,7 @@ pub fn evm_bytes32(byte: u8) -> [u8; 32] {
 }
 
 pub fn sample_target_token() -> [u8; 32] {
-    evm_bytes32(0xAB)
+    dest_e2e::ARBITRUM_USDC
 }
 
 pub fn sample_handler_data(address_book_root: Pubkey) -> SourceHandlerData {
@@ -1266,6 +1266,7 @@ pub fn execute_deposit_cctp_ix(
             cctp_event_authority: Pubkey::find_program_address(&[b"__event_authority"], &tmm).0,
             token_program: TOKEN_PROGRAM_ID,
             system_program: system_program::ID,
+            address_book_entry: fx.address_book_entry(fx.target_chain_id, &fx.target_token),
         }
         .to_account_metas(None),
         data: sra_cctp_adapter::instruction::ExecuteDepositCctp {

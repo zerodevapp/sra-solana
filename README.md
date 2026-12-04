@@ -37,6 +37,8 @@ Repository-constructed application and test transactions use native transaction 
 
 The source route tuple and adapter allow-list are immutable in `SraConfig.handler_data`; the owner can rotate the initiator or toggle the SRA active state with `manage_sra`. Each successful trigger increments one `deposit_nonce` stored on the SRA, shared across source mints and adapters. The handler deducts the protocol fee before evaluating the decimal-normalized slippage floor against the net input. CCTP additionally checks that the worst-case post-CCTP-fee delivery covers the committed output.
 
+CCTP clients must append `trigger`'s read-only `address_book_entry` to `execute_deposit_cctp`; its destination token must be native USDC with six decimals. Recipient encoding remains 32 bytes.
+
 Current program identities (see `Anchor.toml`):
 
 ```

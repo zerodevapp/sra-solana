@@ -3,12 +3,12 @@ use anchor_spl::token::{Mint, Token, TokenAccount};
 use solana_program::sysvar::instructions;
 use sra_common::{
     constants::{
-        cctp_domain_for_chain, CCTP_MESSAGE_TRANSMITTER_V2_ID, CCTP_TOKEN_MESSENGER_MINTER_V2_ID,
+        cctp_destination, CCTP_MESSAGE_TRANSMITTER_V2_ID, CCTP_TOKEN_MESSENGER_MINTER_V2_ID,
         FINALITY_THRESHOLD_FAST, FINALITY_THRESHOLD_FINALIZED, USDC_MINT,
     },
-    seeds::SEED_ADAPTER_AUTHORITY,
+    seeds::{SEED_ADAPTER_AUTHORITY, SEED_ADDRESS_BOOK},
     source_deposit::{decode_output_amount, CctpDepositParams, PrepareParams},
-    types::SraConfig,
+    types::{AddressBookEntry, SraConfig},
 };
 
 use crate::events::CctpDepositExecuted;
@@ -113,6 +113,19 @@ pub struct ExecuteDepositCctp<'info> {
     pub cctp_event_authority: UncheckedAccount<'info>,
     pub token_program: Program<'info, Token>,
     pub system_program: Program<'info, System>,
+    /// Same handler-owned entry whose decimals set the paired trigger's slippage floor.
+    #[account(
+        seeds = [
+            SEED_ADDRESS_BOOK,
+            sra_config.handler_data.address_book_root.as_ref(),
+            input_mint.key().as_ref(),
+            &sra_config.handler_data.target_chain_id.to_le_bytes(),
+            &sra_config.handler_data.target_token,
+        ],
+        bump = address_book_entry.bump,
+        seeds::program = sra_common::ID,
+    )]
+    pub address_book_entry: Box<Account<'info, AddressBookEntry>>,
 }
 
 /// Executes the adapter leg of a paired source deposit: burns the net input
@@ -123,9 +136,12 @@ pub struct ExecuteDepositCctp<'info> {
 /// `max_fee` and `min_finality_threshold`.
 pub fn handler(ctx: Context<ExecuteDepositCctp>, params: CctpDepositParams) -> Result<()> {
     validate_finality_threshold(params.min_finality_threshold)?;
-    // Derived, never caller-supplied: one less cross-check to get wrong.
-    let destination_domain = cctp_domain_for_chain(params.target_chain_id)
+    let (destination_domain, usdc) = cctp_destination(params.target_chain_id)
         .ok_or(error!(CctpAdapterError::UnsupportedChain))?;
+    require!(
+        params.target_token == usdc && ctx.accounts.address_book_entry.target_decimals == 6,
+        CctpAdapterError::InvalidDestinationUsdc
+    );
 
     let prepare = sra_common::ix_attestation::verify_previous_trigger_ix(
         &ctx.accounts.instructions_sysvar.to_account_info(),
@@ -181,8 +197,7 @@ pub fn handler(ctx: Context<ExecuteDepositCctp>, params: CctpDepositParams) -> R
             amount: params.input_amount,
             destination_domain,
             mint_recipient: Pubkey::new_from_array(params.recipient),
-            // Permissionless receive on the destination, mirroring our own
-            // receive policy.
+            // Outbound EVM burns remain permissionlessly redeemable.
             destination_caller: Pubkey::default(),
             max_fee: params.max_fee,
             min_finality_threshold: params.min_finality_threshold,
@@ -197,7 +212,7 @@ pub fn handler(ctx: Context<ExecuteDepositCctp>, params: CctpDepositParams) -> R
         destination_domain,
         input_amount: params.input_amount,
         output_amount: params.output_amount,
-        target_token: params.target_token,
+        target_token: usdc,
         max_fee: params.max_fee,
         min_finality_threshold: params.min_finality_threshold,
     });
