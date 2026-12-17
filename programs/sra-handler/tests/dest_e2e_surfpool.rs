@@ -37,11 +37,16 @@
 
 mod common;
 
-use common::cctp::{derive_cctp_verified_fill_pda, derive_used_nonce_pda, verify_cctp_mint_ix};
+use common::cctp::{
+    attester_address, derive_cctp_route_caller, derive_cctp_verified_fill_pda,
+    derive_used_nonce_pda, verify_cctp_mint_ix,
+};
 use common::dest_e2e::*;
 use common::surfpool::*;
 use common::*;
+use libsecp256k1::SecretKey;
 use solana_program::keccak;
+use solana_pubkey::Pubkey;
 use solana_signer::Signer;
 use sra_common::constants::{
     ACROSS_SPOKE_POOL_ID, CCTP_MESSAGE_TRANSMITTER_V2_ID, CCTP_TOKEN_MESSENGER_MINTER_V2_ID,
@@ -300,7 +305,13 @@ fn cctp_happy_path(fee_executed: u64) {
     let fx = SurfpoolDestFixture::bootstrap(CCTP_ADAPTER_PROGRAM_ID).expect("bootstrap fixture");
     let delivered = OUTPUT_AMOUNT - fee_executed;
     let msg = fx
-        .craft_attested_message(0, OUTPUT_AMOUNT, CCTP_MAX_FEE, fee_executed)
+        .craft_attested_message(
+            0,
+            OUTPUT_AMOUNT,
+            CCTP_MAX_FEE,
+            fee_executed,
+            Pubkey::default(),
+        )
         .expect("craft attested message");
 
     assert_eq!(
@@ -413,13 +424,133 @@ fn dest_e2e_real_cctp_fee_executed_happy_path() {
     cctp_happy_path(CCTP_FEE_EXECUTED);
 }
 
+fn cctp_atomic_happy_path(fee_executed: u64, bind_caller: bool) {
+    let fx = SurfpoolDestFixture::bootstrap(CCTP_ADAPTER_PROGRAM_ID).expect("bootstrap fixture");
+    let caller = if bind_caller {
+        derive_cctp_route_caller(&fx.route)
+    } else {
+        Pubkey::default()
+    };
+    let msg = fx
+        .craft_attested_message(0, OUTPUT_AMOUNT, CCTP_MAX_FEE, fee_executed, caller)
+        .expect("craft atomic message");
+    let split = fx
+        .craft_attested_message(1, ROUTE_VAULT_DUST, 0, 0, Pubkey::default())
+        .expect("craft split message");
+    let fee_before = fx.token_amount(&cctp_fee_recipient_ata()).unwrap();
+
+    fx.execute_real_receive(&split).expect("receive split mint");
+    assert_eq!(fx.token_amount(&fx.route_vault).unwrap(), ROUTE_VAULT_DUST);
+    if bind_caller {
+        let err = fx
+            .execute_real_receive(&msg)
+            .expect_err("wallet cannot receive a bound burn")
+            .to_string();
+        assert!(err.contains("InvalidDestinationCaller"), "{err}");
+    }
+
+    let mut invalid = msg.clone();
+    invalid.attestation = split.attestation.clone();
+    let err = fx
+        .atomic_receive(&fx.relayer, &invalid)
+        .expect_err("Circle must authenticate the message bytes")
+        .to_string();
+    assert!(err.contains("InvalidAttesterSignature"), "{err}");
+    let (verified_fill, _) = derive_cctp_verified_fill_pda(&msg.nonce);
+    assert_eq!(
+        fx.rpc
+            .get_multiple_accounts(&[verified_fill, derive_used_nonce_pda(&msg.nonce)])
+            .unwrap(),
+        vec![None, None]
+    );
+    assert_eq!(fx.token_amount(&fx.route_vault).unwrap(), ROUTE_VAULT_DUST);
+
+    let logs = fx
+        .atomic_receive(&fx.relayer, &msg)
+        .expect("Circle mint and fill record succeed atomically");
+    assert_program_ran(&logs, "CCTP adapter", &CCTP_ADAPTER_PROGRAM_ID, 1);
+    assert_program_ran(
+        &logs,
+        "MessageTransmitter",
+        &CCTP_MESSAGE_TRANSMITTER_V2_ID,
+        1,
+    );
+    assert_program_ran(
+        &logs,
+        "TokenMessengerMinter",
+        &CCTP_TOKEN_MESSENGER_MINTER_V2_ID,
+        1,
+    );
+    let delivered = OUTPUT_AMOUNT - fee_executed;
+    assert_eq!(
+        fx.token_amount(&fx.route_vault).unwrap(),
+        ROUTE_VAULT_DUST + delivered
+    );
+    assert_eq!(
+        fx.token_amount(&cctp_fee_recipient_ata()).unwrap(),
+        fee_before + fee_executed
+    );
+    let evidence: sra_cctp_adapter::state::VerifiedFill =
+        read_anchor_account(&fx.rpc, &verified_fill).unwrap();
+    assert_eq!(evidence.route, fx.route);
+    assert_eq!(evidence.fill_id, msg.nonce);
+    assert_eq!(evidence.amount, delivered);
+    assert_eq!(evidence.expected_amount, delivered);
+
+    let err = fx
+        .atomic_receive(&fx.payer, &msg)
+        .expect_err("the record cannot be created twice")
+        .to_string();
+    assert!(
+        err.contains("already in use") && err.contains(&verified_fill.to_string()),
+        "{err}"
+    );
+
+    let replacement = SecretKey::parse(&[0x43; 32]).unwrap();
+    override_transmitter_attesters(&fx.rpc, &fx.http, attester_address(&replacement)).unwrap();
+    let err = fx
+        .verify_and_finalize_cctp(&split)
+        .expect_err("old split attestation cannot verify after rotation")
+        .to_string();
+    assert!(err.contains("InvalidAttestation"), "{err}");
+    send_v1_transaction(
+        &fx.rpc,
+        "finalize_after_rotation",
+        &fx.payer,
+        &[],
+        &[fx.finalize_ix(msg.nonce, &verified_fill)],
+    )
+    .expect("atomic evidence finalizes after signer rotation");
+    override_transmitter_attesters(&fx.rpc, &fx.http, attester_address(&fx.attester)).unwrap();
+    assert_eq!(fx.token_amount(&fx.route_vault).unwrap(), ROUTE_VAULT_DUST);
+    assert_eq!(fx.token_amount(&fx.execution_vault).unwrap(), delivered);
+    assert_eq!(
+        fx.fill_receipt(msg.nonce).unwrap().execution_status,
+        ExecutionStatus::Finalized
+    );
+}
+
+#[test]
+#[ignore = "requires Surfpool at http://127.0.0.1:8899"]
+fn dest_e2e_real_cctp_atomic_zero_caller() {
+    let _lock = surfpool_lock().expect("acquire surfpool lock");
+    cctp_atomic_happy_path(0, false);
+}
+
+#[test]
+#[ignore = "requires Surfpool at http://127.0.0.1:8899"]
+fn dest_e2e_real_cctp_atomic_receive_survives_rotation() {
+    let _lock = surfpool_lock().expect("acquire surfpool lock");
+    cctp_atomic_happy_path(CCTP_FEE_EXECUTED, true);
+}
+
 #[test]
 #[ignore = "requires Surfpool at http://127.0.0.1:8899"]
 fn dest_e2e_real_cctp_recovery_path() {
     let _lock = surfpool_lock().expect("acquire surfpool lock");
     let fx = SurfpoolDestFixture::bootstrap(CCTP_ADAPTER_PROGRAM_ID).expect("bootstrap fixture");
     let msg = fx
-        .craft_attested_message(0, OUTPUT_AMOUNT, CCTP_MAX_FEE, 0)
+        .craft_attested_message(0, OUTPUT_AMOUNT, CCTP_MAX_FEE, 0, fx.payer.pubkey())
         .expect("craft attested message");
 
     fx.execute_real_receive(&msg)
@@ -463,7 +594,7 @@ fn dest_e2e_real_cctp_replay_rejected() {
     let _lock = surfpool_lock().expect("acquire surfpool lock");
     let fx = SurfpoolDestFixture::bootstrap(CCTP_ADAPTER_PROGRAM_ID).expect("bootstrap fixture");
     let msg = fx
-        .craft_attested_message(0, OUTPUT_AMOUNT, CCTP_MAX_FEE, 0)
+        .craft_attested_message(0, OUTPUT_AMOUNT, CCTP_MAX_FEE, 0, Pubkey::default())
         .expect("craft attested message");
 
     fx.execute_real_receive(&msg)
@@ -498,7 +629,7 @@ fn dest_e2e_real_cctp_replay_rejected() {
     // the replay could be rejected for the wrong reason — insufficient
     // balance — and prove nothing.)
     let second = fx
-        .craft_attested_message(1, SECOND_FILL_AMOUNT, CCTP_MAX_FEE, 0)
+        .craft_attested_message(1, SECOND_FILL_AMOUNT, CCTP_MAX_FEE, 0, Pubkey::default())
         .expect("craft second attested message");
     fx.execute_real_receive(&second)
         .expect("second real receive_message should succeed");

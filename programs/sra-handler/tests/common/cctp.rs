@@ -184,10 +184,14 @@ fn plant_anchor_account<T: AccountSerialize>(svm: &mut LiteSVM, address: Pubkey,
 /// The `(remote_token_messenger, token_pair)` PDAs Circle keys by source
 /// domain (and, for the pair, the sample burn token).
 pub fn cctp_remote_accounts(remote_domain: u32) -> (Pubkey, Pubkey) {
+    cctp_remote_accounts_for(remote_domain, &sample_burn_token())
+}
+
+pub fn cctp_remote_accounts_for(remote_domain: u32, remote_token: &[u8; 32]) -> (Pubkey, Pubkey) {
     let domain = remote_domain.to_string();
     (
         minter_pda(&[b"remote_token_messenger", domain.as_bytes()]).0,
-        minter_pda(&[b"token_pair", domain.as_bytes(), &sample_burn_token()]).0,
+        minter_pda(&[b"token_pair", domain.as_bytes(), remote_token]).0,
     )
 }
 
@@ -365,7 +369,28 @@ pub fn receive_cctp_mint_accounts(
     nonce: &[u8; 32],
     fee_recipient_token_account: Pubkey,
 ) -> sra_cctp_adapter::accounts::ReceiveCctpMint {
-    let (remote_token_messenger, token_pair) = cctp_remote_accounts(ARBITRUM_CCTP_DOMAIN);
+    receive_cctp_mint_accounts_for(
+        payer,
+        route,
+        mint,
+        nonce,
+        fee_recipient_token_account,
+        ARBITRUM_CCTP_DOMAIN,
+        &sample_burn_token(),
+    )
+}
+
+pub fn receive_cctp_mint_accounts_for(
+    payer: &Pubkey,
+    route: &Pubkey,
+    mint: &Pubkey,
+    nonce: &[u8; 32],
+    fee_recipient_token_account: Pubkey,
+    remote_domain: u32,
+    remote_token: &[u8; 32],
+) -> sra_cctp_adapter::accounts::ReceiveCctpMint {
+    let (remote_token_messenger, token_pair) =
+        cctp_remote_accounts_for(remote_domain, remote_token);
     sra_cctp_adapter::accounts::ReceiveCctpMint {
         payer: *payer,
         route: *route,

@@ -32,7 +32,7 @@ pub const SEED_VERIFIED_FILL: &[u8] = b"verified_fill";
 /// Programs named by a received message can observe that signature, so the
 /// PDA must never hold funds or be an authority over anything, and this
 /// prefix must not seed any other role.
-pub const SEED_CCTP_ROUTE_CALLER: &[u8] = b"cctp_route_caller";
+pub const SEED_CCTP_ROUTE_CALLER: &[u8] = b"destination_caller";
 
 /// Signer seeds for the `adapter_authority` PDA that owns adapter custody —
 /// the single source for the seed scheme shared by the deposit and recovery
