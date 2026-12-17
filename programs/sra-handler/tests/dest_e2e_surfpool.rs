@@ -31,15 +31,9 @@
 //! handler), and it pins the adapter's empty-message convention (zero
 //! bytes32, not `keccak256("")`) against the real program's preimage.
 //!
-//! KEEPER SPEC (EVM → Solana over CCTP; this suite is the reference for the
-//! on-chain leg): (1) observe the EVM `depositForBurn`; (2) poll Iris
-//! `GET /v2/messages/{sourceDomain}?transactionHash=<tx>` until
-//! `status == complete`; (3) submit `receive_message(message, attestation)`
-//! ([`receive_message_ix`] is the reference account list) and, in the SAME
-//! transaction where possible, `verify_cctp_mint` + `finalize_fill` — the
-//! single-tx grouping closes the attester-rotation window; (4)
-//! `execute_actions` as today. (The suite submits receive separately from
-//! verify+finalize precisely to prove the crafted evidence stands on its own.)
+//! The CCTP cases below exercise a direct Circle receive followed by the
+//! owner-signed legacy verification path. Keepers should use
+//! `receive_cctp_mint` for an atomic mint and record, then `finalize_fill`.
 
 mod common;
 
@@ -520,9 +514,9 @@ fn dest_e2e_real_cctp_replay_rejected() {
         &fx.rpc,
         "verify_cctp_mint_replay",
         &fx.payer,
-        &[],
+        &[&fx.owner],
         &[verify_cctp_mint_ix(
-            &fx.payer.pubkey(),
+            &fx.owner.pubkey(),
             &fx.route,
             msg.nonce,
             msg.message.clone(),

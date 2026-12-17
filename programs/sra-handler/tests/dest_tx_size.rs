@@ -282,7 +282,7 @@ fn dest_cctp_verify_finalize_v1_size() {
     let attestation = vec![0u8; 2 * 65];
     let (verified_fill, _) = derive_cctp_verified_fill_pda(&nonce);
     let ixs = vec![
-        verify_cctp_mint_ix(&d.payer.pubkey(), &d.route, nonce, message, attestation),
+        verify_cctp_mint_ix(&d.owner.pubkey(), &d.route, nonce, message, attestation),
         finalize_fill_ix(
             &d.payer.pubkey(),
             &d.route,
@@ -292,7 +292,7 @@ fn dest_cctp_verify_finalize_v1_size() {
             &d.mint,
         ),
     ];
-    let transaction = build_dest_v1_transaction(&d, &ixs, &[]);
+    let transaction = build_dest_v1_transaction(&d, &ixs, &[&d.owner]);
 
-    assert_v1_shape("dest CCTP verify+finalize v1", &transaction, 1_212, 14);
+    assert_v1_shape("dest CCTP verify+finalize v1", &transaction, 1_308, 15);
 }

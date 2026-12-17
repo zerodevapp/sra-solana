@@ -440,13 +440,19 @@ impl SurfpoolDestFixture {
     pub fn verify_and_finalize_cctp(&self, msg: &AttestedMessage) -> TestResult<[u8; 32]> {
         let (verified_fill, _) = derive_cctp_verified_fill_pda(&msg.nonce);
         let verify_ix = verify_cctp_mint_ix(
-            &self.payer.pubkey(),
+            &self.owner.pubkey(),
             &self.route,
             msg.nonce,
             msg.message.clone(),
             msg.attestation.clone(),
         );
-        self.submit_settlement(verify_ix, self.finalize_ix(msg.nonce, &verified_fill))?;
+        send_v1_transaction(
+            &self.rpc,
+            "verify_and_finalize_cctp",
+            &self.payer,
+            &[&self.owner],
+            &[verify_ix, self.finalize_ix(msg.nonce, &verified_fill)],
+        )?;
         Ok(msg.nonce)
     }
 

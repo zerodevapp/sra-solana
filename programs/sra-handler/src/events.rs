@@ -144,6 +144,14 @@ pub struct FundsRecovered {
     pub amount: u64,
 }
 
+#[event]
+pub struct UnverifiedFillRecovered {
+    pub route: Pubkey,
+    pub owner: Pubkey,
+    pub fill_id: [u8; 32],
+    pub amount: u64,
+}
+
 /// Emitted by `execute_actions` when every committed action applied and the
 /// receipt advanced to `ActionsSucceeded` (terminal).
 #[event]

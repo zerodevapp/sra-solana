@@ -86,6 +86,12 @@ pub fn handler(
     message: Vec<u8>,
     attestation: Vec<u8>,
 ) -> Result<()> {
+    require_keys_eq!(
+        ctx.accounts.payer.key(),
+        ctx.accounts.route.owner,
+        CctpAdapterError::RouteOwnerRequired
+    );
+
     // 1. Live transmitter config (the deserializer enforces its validity).
     let state = {
         let data = ctx.accounts.message_transmitter.try_borrow_data()?;
@@ -159,27 +165,33 @@ pub fn handler(
     //    since `fee_executed ≤ max_fee`.
     let delivered = amount - fee_executed;
     let committed_minimum = amount - max_fee;
-    ctx.accounts.verified_fill.set_inner(VerifiedFill {
-        adapter: crate::ID,
-        route: route_key,
-        fill_id: nonce,
-        mint: expected_mint,
-        amount: delivered,
-        expected_amount: committed_minimum,
-        source_chain_id,
-        created_at: Clock::get()?.unix_timestamp,
-        bump: ctx.bumps.verified_fill,
-    });
-
-    emit!(CctpMintVerified {
-        verified_fill: ctx.accounts.verified_fill.key(),
-        route: route_key,
-        mint: expected_mint,
-        fill_id: nonce,
-        amount: delivered,
-        expected_amount: committed_minimum,
-        source_chain_id,
-    });
+    record_verified_fill(
+        &mut ctx.accounts.verified_fill,
+        VerifiedFill {
+            adapter: crate::ID,
+            route: route_key,
+            fill_id: nonce,
+            mint: expected_mint,
+            amount: delivered,
+            expected_amount: committed_minimum,
+            source_chain_id,
+            created_at: Clock::get()?.unix_timestamp,
+            bump: ctx.bumps.verified_fill,
+        },
+    );
 
     Ok(())
+}
+
+pub(crate) fn record_verified_fill(account: &mut Account<VerifiedFill>, fill: VerifiedFill) {
+    emit!(CctpMintVerified {
+        verified_fill: account.key(),
+        route: fill.route,
+        mint: fill.mint,
+        fill_id: fill.fill_id,
+        amount: fill.amount,
+        expected_amount: fill.expected_amount,
+        source_chain_id: fill.source_chain_id,
+    });
+    account.set_inner(fill);
 }
