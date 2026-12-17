@@ -390,10 +390,9 @@ pub(crate) fn scratch_account_usable(
     }
 }
 
-/// Whether `mint_info` carries an extension that lets an issuer control or block
-/// movement of held tokens. Holding such an output is a custody hazard the route
-/// owner must opt into (`allow_permissioned_output`). Legacy SPL mints carry no
-/// extensions.
+/// A Token-2022 output requires opt-in if its base freeze authority or an extension
+/// lets the issuer control or block movement of held tokens. This policy does not
+/// apply to legacy SPL mints.
 pub(crate) fn mint_is_permissioned(mint_info: &AccountInfo) -> Result<bool> {
     if mint_info.owner != &anchor_spl::token_2022::ID {
         return Ok(false);
@@ -404,8 +403,7 @@ pub(crate) fn mint_is_permissioned(mint_info: &AccountInfo) -> Result<bool> {
     mint_data_is_permissioned(&data)
 }
 
-/// The extension scan over a Token-2022 mint's serialized data, split out from the
-/// `AccountInfo` owner check so it is unit-testable against packed mint buffers.
+/// Classify a Token-2022 mint's base state and extensions from its packed data.
 fn mint_data_is_permissioned(data: &[u8]) -> Result<bool> {
     let mint = StateWithExtensions::<Mint>::unpack(data)
         .map_err(|_| error!(SraError::ActionAccountMismatch))?;
@@ -459,7 +457,8 @@ fn mint_data_is_permissioned(data: &[u8]) -> Result<bool> {
             }
         }
     }
-    Ok(false)
+    // A base freeze authority must not short-circuit TLV validation.
+    Ok(mint.base.freeze_authority.is_some())
 }
 
 // ---------------------------------------------------------------------------
@@ -672,7 +671,7 @@ mod tests {
         assert!(parse_ed25519_self_contained(&data).is_none());
     }
 
-    // ---- mint_is_permissioned (Token-2022 extension scan) ----
+    // ---- mint_is_permissioned (Token-2022 output policy) ----
 
     use anchor_spl::token_2022::spl_token_2022::extension::non_transferable::NonTransferable;
     use anchor_spl::token_2022::spl_token_2022::extension::pausable::PausableConfig;
@@ -683,9 +682,7 @@ mod tests {
     };
     use solana_program::program_pack::Pack;
 
-    /// Pack a Token-2022 mint buffer carrying `exts`, letting `set` fill each
-    /// extension after allocation — the same layout the token program writes, so the
-    /// scan reads real TLV data (the canonical build order from spl-token-2022).
+    /// Pack the base mint and its extensions in the layout the token program writes.
     fn packed_mint(
         exts: &[ExtensionType],
         set: impl FnOnce(&mut StateWithExtensionsMut<Mint>),
@@ -694,7 +691,6 @@ mod tests {
         let mut buf = vec![0u8; len];
         {
             let mut state = StateWithExtensionsMut::<Mint>::unpack_uninitialized(&mut buf).unwrap();
-            set(&mut state);
             state.base = Mint {
                 mint_authority: COption::None,
                 supply: 0,
@@ -702,6 +698,7 @@ mod tests {
                 is_initialized: true,
                 freeze_authority: COption::None,
             };
+            set(&mut state);
             state.pack_base();
             state.init_account_type().unwrap();
         }
@@ -712,6 +709,14 @@ mod tests {
     fn base_token_2022_mint_is_not_permissioned() {
         let data = packed_mint(&[], |_| {});
         assert!(!mint_data_is_permissioned(&data).unwrap());
+    }
+
+    #[test]
+    fn extensionless_mint_with_freeze_authority_is_permissioned() {
+        let data = packed_mint(&[], |m| {
+            m.base.freeze_authority = COption::Some(Pubkey::new_unique());
+        });
+        assert!(mint_data_is_permissioned(&data).unwrap());
     }
 
     #[test]
@@ -742,14 +747,17 @@ mod tests {
 
     #[test]
     fn early_uninitialized_mint_terminator_is_rejected() {
-        let mut data = packed_mint(&[ExtensionType::TransferHook], |m| {
-            m.init_extension::<TransferHook>(true).unwrap();
-        });
-        data[TokenAccountState::LEN + 1..TokenAccountState::LEN + 3].fill(0);
-        assert_eq!(
-            mint_data_is_permissioned(&data).unwrap_err(),
-            error!(SraError::ActionAccountMismatch)
-        );
+        for freeze_authority in [COption::None, COption::Some(Pubkey::new_unique())] {
+            let mut data = packed_mint(&[ExtensionType::TransferHook], |m| {
+                m.base.freeze_authority = freeze_authority;
+                m.init_extension::<TransferHook>(true).unwrap();
+            });
+            data[TokenAccountState::LEN + 1..TokenAccountState::LEN + 3].fill(0);
+            assert_eq!(
+                mint_data_is_permissioned(&data).unwrap_err(),
+                error!(SraError::ActionAccountMismatch)
+            );
+        }
     }
 
     #[test]

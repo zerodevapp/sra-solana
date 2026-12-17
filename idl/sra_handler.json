@@ -4063,7 +4063,7 @@
     {
       "name": "FundsRecovered",
       "docs": [
-        "Emitted by `recover_funds` when the execution vault is drained to the owner."
+        "Emitted by `recover_funds` when the selected fill is returned to the owner."
       ],
       "type": {
         "kind": "struct",
@@ -4088,7 +4088,7 @@
           {
             "name": "amount",
             "docs": [
-              "Amount drained to the owner."
+              "The recovered receipt's finalized amount."
             ],
             "type": "u64"
           }
@@ -4466,7 +4466,7 @@
               {
                 "name": "input_mint",
                 "docs": [
-                  "Token spent from the vault (usually `expected_mint`)."
+                  "Token spent from the vault; must equal the route's `expected_mint`."
                 ],
                 "type": "pubkey"
               },

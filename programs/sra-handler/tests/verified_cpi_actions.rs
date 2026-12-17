@@ -53,12 +53,14 @@ enum OutKind {
     Token2022,
     Token2022Fee { fee_bps: u16, max_fee: u64 },
     Token2022Permissioned,
+    WithFreezeAuthority(Pubkey), // Extensionless mint under this token program.
 }
 
 impl OutKind {
     fn token_program(self) -> Pubkey {
         match self {
             OutKind::Legacy => TOKEN_PROGRAM_ID,
+            OutKind::WithFreezeAuthority(program) => program,
             _ => TOKEN_2022_PROGRAM_ID,
         }
     }
@@ -146,6 +148,31 @@ fn stage_with_vault_amount(
         }
         OutKind::Token2022Permissioned => {
             create_permissioned_mint_2022(svm, &payer, &payer.pubkey(), DECIMALS)
+        }
+        OutKind::WithFreezeAuthority(program) => {
+            use anchor_spl::token_2022::spl_token_2022::{
+                instruction::initialize_mint2, state::Mint,
+            };
+            let mint = Keypair::new();
+            let authority = payer.pubkey();
+            let create = solana_system_interface::instruction::create_account(
+                &authority,
+                &mint.pubkey(),
+                svm.minimum_balance_for_rent_exemption(Mint::LEN),
+                Mint::LEN as u64,
+                &program,
+            );
+            let init = initialize_mint2(
+                &program,
+                &mint.pubkey(),
+                &authority,
+                Some(&authority),
+                DECIMALS,
+            )
+            .expect("initialize_mint2");
+            send_instructions(svm, &[create, init], &payer, &[&mint])
+                .expect("initialize extensionless mint with freeze authority");
+            mint.pubkey()
         }
     };
     let action_config = make_actions(
@@ -1181,12 +1208,21 @@ fn verified_cpi_transfer_fee_min_out_against_post_fee_reverts() {
 /// opted in — the owner must not silently custody a drainable RWA.
 #[test]
 fn verified_cpi_permissioned_output_requires_optin() {
+    assert_output_requires_optin(OutKind::Token2022Permissioned);
+}
+
+#[test]
+fn verified_cpi_token_2022_freeze_authority_output_requires_optin() {
+    assert_output_requires_optin(OutKind::WithFreezeAuthority(TOKEN_2022_PROGRAM_ID));
+}
+
+fn assert_output_requires_optin(out_kind: OutKind) {
     let mut svm = setup_svm();
     let quoter = Keypair::new();
     let s = stage(
         &mut svm,
         &quoter,
-        OutKind::Token2022Permissioned,
+        out_kind,
         |input, output, program, q| vec![verified_cpi(input, output, program, 10_000, signed(q))],
         true,
     );
@@ -1213,12 +1249,26 @@ fn verified_cpi_permissioned_output_requires_optin() {
 /// accepted output (the owner has explicitly taken on the issuer-custody trust).
 #[test]
 fn verified_cpi_permissioned_output_optin_succeeds() {
+    assert_output_succeeds(OutKind::Token2022Permissioned, true);
+}
+
+#[test]
+fn verified_cpi_token_2022_freeze_authority_output_optin_succeeds() {
+    assert_output_succeeds(OutKind::WithFreezeAuthority(TOKEN_2022_PROGRAM_ID), true);
+}
+
+#[test]
+fn verified_cpi_legacy_freeze_authority_output_without_optin_succeeds() {
+    assert_output_succeeds(OutKind::WithFreezeAuthority(TOKEN_PROGRAM_ID), false);
+}
+
+fn assert_output_succeeds(out_kind: OutKind, allow_permissioned_output: bool) {
     let mut svm = setup_svm();
     let quoter = Keypair::new();
     let s = stage(
         &mut svm,
         &quoter,
-        OutKind::Token2022Permissioned,
+        out_kind,
         |input, output, program, q| {
             vec![SolanaAction::VerifiedCpi {
                 program_id: mock_swap::ID,
@@ -1227,7 +1277,7 @@ fn verified_cpi_permissioned_output_optin_succeeds() {
                 account_template: mock_swap_template_for_output_program(program),
                 output_mint: output,
                 min_out: signed(q),
-                allow_permissioned_output: true,
+                allow_permissioned_output,
             }]
         },
         true,
@@ -1246,8 +1296,7 @@ fn verified_cpi_permissioned_output_optin_succeeds() {
         s.verified_metas(s.destination),
     );
 
-    send_instructions(&mut svm, &[ed_ix, exec], &s.payer, &[])
-        .expect("opted-in permissioned output succeeds");
+    send_instructions(&mut svm, &[ed_ix, exec], &s.payer, &[]).expect("permitted output succeeds");
 
     assert_eq!(fetch_token_balance(&svm, &s.destination), out_amount);
     assert_eq!(

@@ -14,7 +14,7 @@
 //!     → verify_*_ + finalize_fill  (one native-v1 tx, inline addresses,
 //!                                   TransactionConfig resource limits)
 //!     → execute_actions            (happy path: committed 60/40 SplTransfer split)
-//!     → recover_funds              (recovery path: owner drains execution vault)
+//!     → recover_funds              (recovery path: owner receives this fill's amount)
 //!     → settle again               (replay: rejected per evidence layer while
 //!                                   the route vault is funded by a second leg)
 //!
