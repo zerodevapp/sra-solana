@@ -26,6 +26,7 @@ describe("sra-handler", () => {
       "manageSra",
       "recoverFunds",
       "recoverSourceVault",
+      "recoverUnverifiedFill",
       "removeAssetFeeTier",
       "removeProtocolFee",
       "retryActions",
