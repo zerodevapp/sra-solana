@@ -5,7 +5,7 @@
 //! fill that was delivered but never verified. This fallback substitutes the
 //! affected route owner's signature for the destroyed on-chain proof: it accepts
 //! only the canonical, now System-owned, data-empty status PDA after the
-//! deadline, revalidates the relay data against the route exactly like the live
+//! deadline, revalidates the relay hash and route binding like the live
 //! path, and creates the ordinary `VerifiedFill`, so `finalize_fill` and all
 //! replay protection remain unchanged.
 
@@ -15,7 +15,7 @@ use sra_common::{
 };
 
 use crate::events::AcrossFillVerifiedAfterClose;
-use crate::instructions::verify_fill::{validated_verified_fill, FILL_STATUS_SEED};
+use crate::instructions::verify_fill::{relay_and_route_bound_fill, FILL_STATUS_SEED};
 use crate::state::VerifiedFill;
 use crate::utils::svm_spoke::types::RelayData;
 use crate::AcrossAdapterError;
@@ -26,9 +26,7 @@ pub struct VerifyAcrossFillAfterClose<'info> {
     #[account(mut)]
     pub payer: Signer<'info>,
     pub owner: Signer<'info>,
-    /// CHECK: Canonical Across fill-status PDA. The handler requires the closed
-    /// representation: System-owned and data-empty. Lamports are ignored so a
-    /// dust transfer cannot disable recovery.
+    /// CHECK: Seeds constrain the canonical fill-status PDA; each handler validates its owner and contents.
     #[account(
         seeds = [FILL_STATUS_SEED, relay_hash.as_ref()],
         bump,
@@ -70,7 +68,7 @@ pub fn handler(
         AcrossAdapterError::FillDeadlineNotPassed
     );
 
-    let verified = validated_verified_fill(
+    let verified = relay_and_route_bound_fill(
         &ctx.accounts.route,
         relay_hash,
         &relay_data,

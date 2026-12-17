@@ -1,9 +1,8 @@
 use anchor_lang::prelude::*;
 
-/// Adapter-owned verification artifact. Created by this adapter once it has
-/// confirmed an Across fill, then read by the handler across the program boundary
-/// to authorize `finalize_fill`. A vault-balance increase alone cannot prove a
-/// legitimate bridge fill — this account is the trust boundary that does.
+/// Adapter-owned verification artifact. Created by the permissionless path after
+/// a canonical Across fill or by an owner-signed path for that owner's route, then
+/// read by the handler to authorize `finalize_fill`.
 ///
 /// The post-discriminator field layout is a cross-program ABI contract with
 /// `sra_common::types::VerifiedFillData`. The handler reads this account as raw bytes

@@ -200,6 +200,24 @@ fn dest_owner_fallback_finalize_v1_size() {
 }
 
 #[test]
+fn dest_owner_live_finalize_v1_size() {
+    let d = dest();
+    let mut ixs = fallback_finalize_ixs(&d);
+    let relay_data = sample_relay_data(d.route, d.mint, SOURCE_CHAIN_ID, AMOUNT);
+    let relay_hash = relay_hash_for(&relay_data);
+    ixs[0] = verify_across_fill_by_owner_ix(
+        &d.payer.pubkey(),
+        &d.owner.pubkey(),
+        &d.route,
+        relay_hash,
+        relay_data,
+    );
+    let transaction = build_dest_v1_transaction(&d, &ixs, &[&d.owner]);
+
+    assert_v1_shape("dest owner live+finalize v1", &transaction, 1_051, 15);
+}
+
+#[test]
 fn dest_finalize_plus_max_spl_v1_size() {
     let d = dest();
     let ixs = vec![finalize_only_ix(&d), max_spl_execute_ix(&d)];

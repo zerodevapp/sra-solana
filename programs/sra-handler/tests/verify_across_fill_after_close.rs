@@ -188,24 +188,54 @@ fn closed_fill_status_owner_fallback_finalizes_delivered_fill() {
 }
 
 #[test]
-fn fallback_rejects_fill_with_ambiguous_executed_amount() {
+fn owner_fallback_finalizes_late_short_window_fill() {
     let mut svm = setup_svm();
     let fix = setup_filled_route_with_exclusivity_gap(&mut svm, 1);
     fix.advance_past_deadline_and_close(&mut svm);
 
-    assert_eq!(
-        send_ix_expect_err(
-            &mut svm,
-            fix.fallback_ix(),
-            &fix.payer,
-            &[&fix.owner],
-            "ambiguous fill amount must reject",
-        ),
-        adapter_error(AcrossAdapterError::ExecutedAmountUnavailable)
+    send_instructions(
+        &mut svm,
+        &[fix.fallback_ix(), fix.finalize_ix()],
+        &fix.payer,
+        &[&fix.owner],
+    )
+    .expect("owner-approved late fill should finalize");
+
+    assert_eq!(fetch_token_balance(&svm, &fix.route_vault), 0);
+    let receipt = fetch_fill_receipt(
+        &svm,
+        &derive_fill_receipt_pda(&fix.route, &fix.relay_hash).0,
     );
-    assert!(svm
-        .get_account(&derive_verified_fill_pda(&fix.relay_hash).0)
-        .is_none());
+    assert_eq!(receipt.execution_status, ExecutionStatus::Finalized);
+    assert_eq!(receipt.amount, OUTPUT_AMOUNT);
+}
+
+#[test]
+fn owner_can_finalize_zero_exclusivity_fill_after_close() {
+    let mut svm = setup_svm();
+    let gap = u32::try_from(now(&svm) + 10).expect("LiteSVM timestamp fits u32");
+    let fix = setup_filled_route_with_exclusivity_gap(&mut svm, gap);
+    assert_eq!(fix.relay_data.exclusivity_deadline, 0);
+    assert_eq!(fetch_token_balance(&svm, &fix.route_vault), OUTPUT_AMOUNT);
+    fix.advance_past_deadline_and_close(&mut svm);
+
+    send_instructions(
+        &mut svm,
+        &[fix.fallback_ix(), fix.finalize_ix()],
+        &fix.payer,
+        &[&fix.owner],
+    )
+    .expect("owner-authorized fill should finalize");
+
+    let execution_vault = derive_ata(&derive_execution_authority_pda(&fix.route).0, &fix.mint);
+    assert_eq!(fetch_token_balance(&svm, &fix.route_vault), 0);
+    assert_eq!(fetch_token_balance(&svm, &execution_vault), OUTPUT_AMOUNT);
+    let receipt = fetch_fill_receipt(
+        &svm,
+        &derive_fill_receipt_pda(&fix.route, &fix.relay_hash).0,
+    );
+    assert_eq!(receipt.execution_status, ExecutionStatus::Finalized);
+    assert_eq!(receipt.amount, OUTPUT_AMOUNT);
 }
 
 #[test]

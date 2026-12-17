@@ -1,4 +1,4 @@
-//! Destination fill verification.
+//! Permissionless destination fill verification.
 //!
 //! Records a `VerifiedFill` once this adapter has independently confirmed an
 //! Across fill. Unlike the source side there is no CPI into the SpokePool to
@@ -9,9 +9,10 @@
 //! 2. Re-deriving the relay hash over the caller-supplied `relay_data` must
 //!    reproduce that same `relay_hash` — the cryptographic binding of the data
 //!    to the Across-verified fill. Any mutated field yields a different hash.
-//! 3. The original output amount is accepted only before slow fills become
-//!    possible or when the relay has no slow-fill window. The prompt path
-//!    relies on the monotonic Solana clock Across also reads.
+//! 3. The original output amount is accepted only with an exclusive relayer,
+//!    before slow fills become possible or when exclusivity lasts through the
+//!    fill deadline. The prompt path relies on the monotonic Solana clock
+//!    Across also reads.
 //! 4. The verified routing fields are cross-checked against the committed route.
 //!
 //! The resulting `VerifiedFill` is the trust boundary the handler reads (across
@@ -36,11 +37,8 @@ use crate::AcrossAdapterError;
 /// (`["fills", relay_hash]`).
 pub(crate) const FILL_STATUS_SEED: &[u8] = b"fills";
 
-/// Relay/route validation and `VerifiedFill` construction shared by the live
-/// verification path and the post-close owner fallback. Deliberately excludes
-/// the `FillStatus::Filled` proof — each caller supplies its own evidence that
-/// the fill happened.
-pub(crate) fn validated_verified_fill(
+/// Callers establish fill status and amount authority before constructing the record.
+pub(crate) fn relay_and_route_bound_fill(
     route: &Account<SolanaSraRoute>,
     relay_hash: [u8; 32],
     relay_data: &RelayData,
@@ -73,13 +71,6 @@ pub(crate) fn validated_verified_fill(
         AcrossAdapterError::OriginChainMismatch
     );
 
-    let created_at = Clock::get()?.unix_timestamp;
-    require!(
-        created_at <= i64::from(relay_data.exclusivity_deadline)
-            || relay_data.exclusivity_deadline >= relay_data.fill_deadline,
-        AcrossAdapterError::ExecutedAmountUnavailable
-    );
-
     Ok(VerifiedFill {
         adapter: crate::ID,
         route: route_key,
@@ -88,7 +79,7 @@ pub(crate) fn validated_verified_fill(
         amount: relay_data.output_amount,
         expected_amount: relay_data.output_amount,
         source_chain_id: relay_data.origin_chain_id,
-        created_at,
+        created_at: Clock::get()?.unix_timestamp,
         bump,
     })
 }
@@ -142,7 +133,15 @@ pub fn handler(
         AcrossAdapterError::FillNotCompleted
     );
 
-    let verified = validated_verified_fill(
+    require!(
+        relay_data.exclusive_relayer != Pubkey::default()
+            && relay_data.exclusivity_deadline != 0
+            && (Clock::get()?.unix_timestamp <= i64::from(relay_data.exclusivity_deadline)
+                || relay_data.exclusivity_deadline >= relay_data.fill_deadline),
+        AcrossAdapterError::ExecutedAmountUnavailable
+    );
+
+    let verified = relay_and_route_bound_fill(
         &ctx.accounts.route,
         relay_hash,
         &relay_data,

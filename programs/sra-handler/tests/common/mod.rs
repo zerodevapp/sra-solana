@@ -1762,6 +1762,23 @@ pub fn verify_across_fill_after_close_ix(
     }
 }
 
+pub fn verify_across_fill_by_owner_ix(
+    payer: &Pubkey,
+    owner: &Pubkey,
+    route: &Pubkey,
+    relay_hash: [u8; 32],
+    relay_data: RelayData,
+) -> Instruction {
+    let mut ix =
+        verify_across_fill_after_close_ix(payer, owner, route, relay_hash, relay_data.clone());
+    ix.data = sra_across_adapter::instruction::VerifyAcrossFillByOwner {
+        relay_hash,
+        relay_data,
+    }
+    .data();
+    ix
+}
+
 pub fn fetch_verified_fill(svm: &LiteSVM, pda: &Pubkey) -> sra_across_adapter::state::VerifiedFill {
     let acct = svm.get_account(pda).expect("verified_fill account exists");
     sra_across_adapter::state::VerifiedFill::try_deserialize(&mut acct.data.as_slice())
