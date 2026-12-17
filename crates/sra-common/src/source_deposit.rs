@@ -138,28 +138,30 @@ pub fn output_satisfies_slippage_floor(
     output_decimals: u8,
     slippage_bps: u16,
 ) -> Result<bool> {
-    let denominator = BPS_DENOMINATOR as u128;
-    let slippage_numerator = (BPS_DENOMINATOR - slippage_bps) as u128;
-    let minimum_source = (input_amount as u128)
-        .checked_mul(slippage_numerator)
-        .ok_or(SraError::ArithmeticOverflow)?
-        .div_ceil(denominator);
-    if input_decimals >= output_decimals {
-        let exponent = (input_decimals - output_decimals) as u32;
-        let output = 10u128
-            .checked_pow(exponent)
-            .and_then(|scale| output_amount.checked_mul(scale));
-        Ok(output
-            .map(|scaled| scaled >= minimum_source)
-            .unwrap_or(output_amount > 0 || minimum_source == 0))
-    } else {
-        let exponent = (output_decimals - input_decimals) as u32;
+    let retained_bps = BPS_DENOMINATOR
+        .checked_sub(slippage_bps)
+        .ok_or(SraError::InvalidSlippage)?;
+    let numerator = u128::from(input_amount) * u128::from(retained_bps); // u64 * u16 fits
+    if numerator == 0 {
+        return Ok(true);
+    }
+
+    // BPS_DENOMINATOR is 10^4, so the numerator has four more decimal places
+    // than the input. Convert directly from that precision to the output's.
+    let numerator_decimals = u32::from(input_decimals) + BPS_DENOMINATOR.ilog10();
+    let output_decimals = u32::from(output_decimals);
+    if output_decimals >= numerator_decimals {
+        // For a positive numerator, overflow means no u128 output is sufficient.
         let minimum = 10u128
-            .checked_pow(exponent)
-            .and_then(|scale| minimum_source.checked_mul(scale));
-        Ok(minimum
-            .map(|scaled| output_amount >= scaled)
-            .unwrap_or(minimum_source == 0))
+            .checked_pow(output_decimals - numerator_decimals)
+            .and_then(|scale| numerator.checked_mul(scale));
+        Ok(minimum.is_some_and(|floor| output_amount >= floor))
+    } else {
+        // A divisor larger than u128::MAX exceeds the positive numerator: ceil = 1.
+        let minimum = 10u128
+            .checked_pow(numerator_decimals - output_decimals)
+            .map_or(1, |divisor| numerator.div_ceil(divisor));
+        Ok(output_amount >= minimum)
     }
 }
 
@@ -230,8 +232,15 @@ mod tests {
 
     #[test]
     fn slippage_floor_rounds_up_when_target_is_more_precise() {
-        assert!(!output_satisfies_slippage_floor(1_000_001, 6, 9_950_009, 7, 50).unwrap());
-        assert!(output_satisfies_slippage_floor(1_000_001, 6, 9_950_010, 7, 50).unwrap());
+        // 100.495 source units = 1,004.95 target units.
+        assert!(!output_satisfies_slippage_floor(101, 6, 1_004, 7, 50).unwrap());
+        assert!(output_satisfies_slippage_floor(101, 6, 1_005, 7, 50).unwrap());
+    }
+
+    #[test]
+    fn slippage_floor_accepts_exact_fractional_source_in_target_units() {
+        assert!(!output_satisfies_slippage_floor(101, 6, 1_004_949, 10, 50).unwrap());
+        assert!(output_satisfies_slippage_floor(101, 6, 1_004_950, 10, 50).unwrap());
     }
 
     #[test]
@@ -241,20 +250,54 @@ mod tests {
     }
 
     #[test]
-    fn slippage_floor_rejects_unrepresentable_target_scale() {
-        assert!(!output_satisfies_slippage_floor(1, 6, u128::MAX, 45, 50).unwrap());
+    fn slippage_floor_high_range_boundaries() {
+        // Floors computed independently with Python integers:
+        // -(-(input * (10_000 - bps) * 10**dst) // (10_000 * 10**src)).
+        for (input, src, dst, bps, floor) in [
+            // The raw scale (10^42) overflows u128, but the floor fits.
+            (1, 0, 42, 9_999, 10u128.pow(38)),
+            // The uncancelled numerator overflows; the floor is just below u128::MAX.
+            (
+                u64::MAX,
+                6,
+                26,
+                8_156,
+                340_157_960_719_204_131_780_600_000_000_000_000_000,
+            ),
+            (u64::MAX, 252, 255, 2_763, 13_349_908_686_143_602_503_776),
+            (u64::MAX, 25, 6, 50, 2),
+            (u64::MAX, 255, 0, 0, 1),
+        ] {
+            for (output, passes) in [(floor, true), (floor - 1, false)] {
+                assert_eq!(
+                    output_satisfies_slippage_floor(input, src, output, dst, bps).unwrap(),
+                    passes,
+                    "{input} input, {src} -> {dst} decimals, {bps} bps, {output} output"
+                );
+            }
+        }
+        // One basis point less slippage puts the 6 -> 26 floor above u128::MAX.
+        assert!(!output_satisfies_slippage_floor(u64::MAX, 6, u128::MAX, 26, 8_155).unwrap());
     }
 
     #[test]
-    fn slippage_floor_accepts_unrepresentable_positive_output_scale() {
+    fn slippage_floor_rejects_unrepresentable_target_minimum() {
+        assert!(!output_satisfies_slippage_floor(1, 6, u128::MAX, 45, 50).unwrap());
+        assert!(!output_satisfies_slippage_floor(1, 0, u128::MAX, 255, 0).unwrap());
+    }
+
+    #[test]
+    fn slippage_floor_rounds_positive_subunit_minimum_to_one() {
         assert!(output_satisfies_slippage_floor(1, 45, 1, 6, 50).unwrap());
         assert!(!output_satisfies_slippage_floor(1, 45, 0, 6, 50).unwrap());
     }
 
     #[test]
     fn slippage_floor_zero_minimum_survives_unrepresentable_scales() {
-        assert!(output_satisfies_slippage_floor(1, 6, 0, 45, 10_000).unwrap());
-        assert!(output_satisfies_slippage_floor(1, 45, 0, 6, 10_000).unwrap());
+        for (src, dst) in [(0, 255), (255, 0)] {
+            assert!(output_satisfies_slippage_floor(u64::MAX, src, 0, dst, 10_000).unwrap());
+            assert!(output_satisfies_slippage_floor(0, src, 0, dst, 0).unwrap());
+        }
     }
 
     #[test]
@@ -267,6 +310,14 @@ mod tests {
     fn slippage_floor_zero_slippage_requires_full_amount() {
         assert!(output_satisfies_slippage_floor(1_000_000, 6, 1_000_000, 6, 0).unwrap());
         assert!(!output_satisfies_slippage_floor(1_000_000, 6, 999_999, 6, 0).unwrap());
+    }
+
+    #[test]
+    fn slippage_floor_rejects_bps_above_100_percent() {
+        assert!(matches!(
+            output_satisfies_slippage_floor(1, 6, 0, 7, 10_001),
+            Err(anchor_lang::error::Error::AnchorError(e)) if e.error_name == "InvalidSlippage"
+        ));
     }
 
     fn fee_prepare(input_amount: u64, protocol_fee_amount: u64) -> PrepareParams {
