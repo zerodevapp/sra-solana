@@ -611,12 +611,16 @@ fn create_route_duplicate_rejected() {
 // VerifiedCpi (dynamic action) validated end-to-end through create_route
 // --------------------------------------------------------------------------
 
-fn verified_cpi_action(slots: Vec<SlotRole>) -> SolanaAction {
+fn verified_cpi_action(
+    input_mint: Pubkey,
+    input_bps: u16,
+    account_template: AccountTemplate,
+) -> SolanaAction {
     SolanaAction::VerifiedCpi {
-        program_id: Pubkey::new_unique(),
-        input_mint: Pubkey::new_unique(),
-        input_bps: 10_000,
-        account_template: AccountTemplate { slots },
+        program_id: mock_swap::ID,
+        input_mint,
+        input_bps,
+        account_template,
         output_mint: Pubkey::new_unique(),
         min_out: MinOut::SignedQuote {
             quoter: Pubkey::new_unique(),
@@ -633,13 +637,7 @@ fn create_route_oracle_min_out_rejected() {
     let owner = funded_keypair(&mut svm, SOL);
     let mint = create_mint(&mut svm, &payer, &payer.pubkey(), 6);
 
-    let mut action = verified_cpi_action(vec![
-        SlotRole::Fixed(FixedRole::SigningAuthority),
-        SlotRole::Fixed(FixedRole::Source),
-        SlotRole::Fixed(FixedRole::Destination),
-        SlotRole::Fixed(FixedRole::OutputMint),
-        SlotRole::Free,
-    ]);
+    let mut action = verified_cpi_action(mint, 10_000, mock_swap_template());
     if let SolanaAction::VerifiedCpi { min_out, .. } = &mut action {
         *min_out = MinOut::Oracle {
             feed: Pubkey::new_unique(),
@@ -669,13 +667,10 @@ fn create_route_verified_cpi_happy_path() {
     let mint = create_mint(&mut svm, &payer, &payer.pubkey(), 6);
 
     let mut params = sample_create_route_params(mint, [13u8; 32]);
-    params.action_config = vec![verified_cpi_action(vec![
-        SlotRole::Fixed(FixedRole::SigningAuthority),
-        SlotRole::Fixed(FixedRole::Source),
-        SlotRole::Fixed(FixedRole::Destination),
-        SlotRole::Fixed(FixedRole::OutputMint),
-        SlotRole::Free,
-    ])];
+    params.action_config = vec![
+        verified_cpi_action(mint, 5_000, mock_swap_template()),
+        verified_cpi_action(mint, 5_000, mock_swap_template()),
+    ];
     let hash = route_config_hash_for(&owner.pubkey(), &params);
     let (route_pda, _) = derive_route_pda(&owner.pubkey(), &hash, &params.salt);
 
@@ -694,6 +689,35 @@ fn create_route_verified_cpi_happy_path() {
 }
 
 #[test]
+fn create_route_verified_cpi_mismatched_input_mint_rejected() {
+    let mut svm = setup_svm();
+    let payer = funded_keypair(&mut svm, 10 * SOL);
+    let owner = funded_keypair(&mut svm, SOL);
+    let mint = create_mint(&mut svm, &payer, &payer.pubkey(), 6);
+    let other_mint = create_mint(&mut svm, &payer, &payer.pubkey(), 6);
+
+    let mut params = sample_create_route_params(mint, [26u8; 32]);
+    params.action_config = vec![
+        verified_cpi_action(mint, 5_000, mock_swap_template()),
+        verified_cpi_action(other_mint, 5_000, mock_swap_template()),
+    ];
+    let hash = route_config_hash_for(&owner.pubkey(), &params);
+    let (route_pda, _) = derive_route_pda(&owner.pubkey(), &hash, &params.salt);
+    let ix = create_route_ix_with_hash(
+        &payer.pubkey(),
+        &owner.pubkey(),
+        hash,
+        params,
+        &[ADAPTER_PROGRAM_ID],
+    );
+    let err = send_ix(&mut svm, ix, &payer, &[&owner])
+        .expect_err("every CPI action must spend the route mint")
+        .err;
+    assert_eq!(err, custom_error(SraError::InvalidInputMint));
+    assert!(svm.get_account(&route_pda).is_none());
+}
+
+#[test]
 fn create_route_verified_cpi_unpinned_template_rejected() {
     let mut svm = setup_svm();
     let payer = funded_keypair(&mut svm, 10 * SOL);
@@ -703,11 +727,11 @@ fn create_route_verified_cpi_unpinned_template_rejected() {
     // Template omits the Source pin — the relayer could redirect the input —
     // so create_route must reject it before committing the route identity.
     let mut params = sample_create_route_params(mint, [14u8; 32]);
-    params.action_config = vec![verified_cpi_action(vec![
-        SlotRole::Fixed(FixedRole::SigningAuthority),
-        SlotRole::Fixed(FixedRole::Destination),
-        SlotRole::Free,
-    ])];
+    let mut template = mock_swap_template();
+    template
+        .slots
+        .retain(|s| s != &SlotRole::Fixed(FixedRole::Source));
+    params.action_config = vec![verified_cpi_action(mint, 10_000, template)];
 
     let ix = create_route_ix(
         &payer.pubkey(),
