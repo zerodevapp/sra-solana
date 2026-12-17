@@ -1,10 +1,7 @@
 //! Owner-gated destination fund recovery.
 //!
-//! Drains the route's execution vault to the route owner's canonical ATA (pinned
-//! by authority + mint) and advances the fill receipt to the terminal `Recovered`
-//! state. The vault is shared by every fill of the route, so recovery drains the
-//! whole balance and advances only the referenced receipt — fund-safe, since the
-//! only authority is the owner and the only destination is their ATA.
+//! Returns one fill's staged amount from the shared execution vault to the route
+//! owner's canonical ATA and advances that receipt to the terminal `Recovered` state.
 
 use anchor_lang::prelude::*;
 use anchor_spl::token::{transfer_checked, Mint, Token, TokenAccount, TransferChecked};
@@ -58,11 +55,13 @@ pub(crate) fn handler(ctx: Context<RecoverFunds>) -> Result<()> {
         SraError::InvalidExecutionStatus
     );
 
-    // Nothing to recover on an empty vault.
-    let amount = ctx.accounts.execution_vault.amount;
-    require!(amount > 0, SraError::NothingToRecover);
+    // ActionsFailed is set during preflight, before any transfer; both eligible
+    // states are owed the full finalized amount, not the shared vault balance.
+    let amount = ctx.accounts.fill_receipt.amount;
+    let vault_balance = ctx.accounts.execution_vault.amount;
+    require!(amount > 0 && vault_balance > 0, SraError::NothingToRecover);
+    require!(vault_balance >= amount, SraError::InsufficientVaultBalance);
 
-    // Drain the vault to the owner ATA, signed by the execution-authority PDA.
     let route_key = ctx.accounts.route.key();
     let bump = [ctx.bumps.execution_authority];
     let seeds: &[&[u8]] = &[SEED_EXECUTION, route_key.as_ref(), bump.as_ref()];

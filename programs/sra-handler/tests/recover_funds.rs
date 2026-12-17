@@ -1,10 +1,7 @@
 //! Owner-gated destination fund recovery (`recover_funds`).
 //!
-//! Tests stage the receipt + vault via fixtures (a planted receipt + a direct
-//! mint) rather than the full fill flow — the only way to reach the
-//! `ActionsFailed` / `ActionsSucceeded` / `Recovered` states, which no
-//! instruction produces yet. The genuine finalize path is covered in
-//! `finalize_fill.rs`.
+//! Fixtures stage receipt states and vault balances independently, including
+//! historical shortfalls. `destination_features.rs` recovers two genuine fills.
 
 mod common;
 
@@ -94,7 +91,7 @@ impl Recoverable {
 }
 
 // --------------------------------------------------------------------------
-// happy paths: {Finalized, ActionsFailed} -> Recovered, full drain to owner
+// happy paths: {Finalized, ActionsFailed} -> Recovered, full receipt amount to owner
 // --------------------------------------------------------------------------
 
 #[test]
@@ -144,12 +141,12 @@ fn recover_funds_succeeds_while_paused() {
 #[test]
 fn recover_from_actions_failed_transfers_to_owner() {
     let mut svm = setup_svm();
-    let r = setup_recoverable(&mut svm, ExecutionStatus::ActionsFailed, AMOUNT);
+    let r = setup_recoverable(&mut svm, ExecutionStatus::ActionsFailed, AMOUNT + 1);
 
     r.recover(&mut svm)
         .expect("recover from ActionsFailed should succeed");
 
-    assert_eq!(fetch_token_balance(&svm, &r.execution_vault), 0);
+    assert_eq!(fetch_token_balance(&svm, &r.execution_vault), 1);
     assert_eq!(fetch_token_balance(&svm, &r.owner_ata), AMOUNT);
     assert_eq!(r.status(&svm), ExecutionStatus::Recovered);
 }
@@ -272,7 +269,7 @@ fn recover_to_wrong_mint_account_rejected() {
 }
 
 // --------------------------------------------------------------------------
-// empty-vault guard
+// entitlement and coverage guards
 // --------------------------------------------------------------------------
 
 #[test]
@@ -286,6 +283,43 @@ fn recover_empty_vault_rejected() {
         custom_error(SraError::NothingToRecover)
     );
     assert_eq!(r.status(&svm), ExecutionStatus::Finalized);
+}
+
+#[test]
+fn insufficient_backing_rejects_without_partial_recovery() {
+    for status in [ExecutionStatus::Finalized, ExecutionStatus::ActionsFailed] {
+        let mut svm = setup_svm();
+        let r = setup_recoverable(&mut svm, status.clone(), AMOUNT - 1);
+
+        assert_eq!(
+            r.recover_err(&mut svm, "vault must cover the full receipt amount"),
+            custom_error(SraError::InsufficientVaultBalance)
+        );
+        assert_eq!(fetch_token_balance(&svm, &r.execution_vault), AMOUNT - 1);
+        assert_eq!(fetch_token_balance(&svm, &r.owner_ata), 0);
+        assert_eq!(r.status(&svm), status);
+    }
+}
+
+#[test]
+fn zero_amount_receipt_cannot_claim_another_fills_funds() {
+    let mut svm = setup_svm();
+    let r = setup_recoverable(&mut svm, ExecutionStatus::Finalized, AMOUNT);
+    let zero_id = [0; 32];
+    let zero_receipt =
+        seed_fill_receipt_with_status(&mut svm, &r.route, zero_id, 0, ExecutionStatus::Finalized);
+    let ix = recover_funds_ix(&r.owner.pubkey(), &r.route, &zero_id, &r.mint, &r.owner_ata);
+
+    assert_eq!(
+        send_ix_expect_err(&mut svm, ix, &r.owner, &[], "no entitlement"),
+        custom_error(SraError::NothingToRecover)
+    );
+    assert_eq!(fetch_token_balance(&svm, &r.execution_vault), AMOUNT);
+    assert_eq!(fetch_token_balance(&svm, &r.owner_ata), 0);
+    assert_eq!(
+        fetch_fill_receipt(&svm, &zero_receipt).execution_status,
+        ExecutionStatus::Finalized
+    );
 }
 
 // --------------------------------------------------------------------------
@@ -310,7 +344,7 @@ fn recover_does_not_close_fill_receipt() {
 #[test]
 fn recover_emits_funds_recovered() {
     let mut svm = setup_svm();
-    let r = setup_recoverable(&mut svm, ExecutionStatus::Finalized, AMOUNT);
+    let r = setup_recoverable(&mut svm, ExecutionStatus::Finalized, AMOUNT + 1);
 
     let meta =
         send_ix_with_meta(&mut svm, r.recover_ix(), &r.owner, &[]).expect("recover should succeed");
