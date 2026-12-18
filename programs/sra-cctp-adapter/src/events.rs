@@ -35,10 +35,3 @@ pub struct CustodyRecovered {
     pub owner: Pubkey,
     pub amount: u64,
 }
-
-#[event]
-pub struct ReceivedAsRouteCaller {
-    pub route: Pubkey,
-    pub owner: Pubkey,
-    pub route_caller: Pubkey,
-}

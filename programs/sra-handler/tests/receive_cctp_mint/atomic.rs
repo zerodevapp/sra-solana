@@ -43,6 +43,25 @@ fn receive_cctp_mint_mints_and_records_in_one_instruction() {
 }
 
 #[test]
+fn a_separate_signer_can_receive_a_zero_caller_burn() {
+    let mut svm = setup_svm();
+    let dest = setup(&mut svm);
+    let caller = funded_keypair(&mut svm, SOL);
+    let mut accounts = dest.accounts();
+    accounts.caller = caller.pubkey();
+    let bytes = dest.message().encode();
+    send_ix(
+        &mut svm,
+        receive_cctp_mint_ix(&accounts, bytes.clone(), dest.sign(&bytes)),
+        &dest.payer,
+        &[&caller],
+    )
+    .expect("a zero-caller burn is permissionless");
+    assert_eq!(dest.snapshot(&svm).route_vault, AMOUNT);
+    assert!(dest.snapshot(&svm).fill_recorded);
+}
+
+#[test]
 fn receive_cctp_mint_records_the_measured_vault_increase() {
     let mut svm = setup_svm();
     let dest = setup(&mut svm);
@@ -203,41 +222,6 @@ fn receive_cctp_mint_needs_exactly_the_threshold_after_decrease() {
 }
 
 #[test]
-fn burn_bound_to_the_route_caller_is_received_only_through_its_route() {
-    let mut svm = setup_svm();
-    let dest = setup(&mut svm);
-    let (other_route, _) =
-        create_cctp_route_with_hash(&mut svm, &dest.payer, &dest.owner, dest.mint, [0x2B; 32]);
-    let message = dest.bound_message();
-    let bytes = message.encode();
-
-    dest.assert_rejected(
-        &mut svm,
-        dest.third_party_receive_ix(bytes.clone(), dest.sign(&bytes)),
-        &[],
-        custom(CIRCLE_INVALID_DESTINATION_CALLER),
-        CCTP_MESSAGE_TRANSMITTER_V2_ID,
-    );
-    dest.assert_rejected(
-        &mut svm,
-        receive_cctp_mint_ix(
-            &dest.accounts_for(&other_route),
-            bytes.clone(),
-            dest.sign(&bytes),
-        ),
-        &[],
-        custom(CIRCLE_INVALID_DESTINATION_CALLER),
-        CCTP_MESSAGE_TRANSMITTER_V2_ID,
-    );
-
-    dest.receive(&mut svm, &message)
-        .expect("the bound route's caller PDA satisfies Circle");
-    assert_eq!(dest.snapshot(&svm).route_vault, AMOUNT);
-    dest.finalize(&mut svm)
-        .expect("the recorded fill finalizes");
-}
-
-#[test]
 fn receive_cctp_mint_rejects_a_message_from_another_source_chain() {
     let mut svm = setup_svm();
     let dest = setup(&mut svm);
@@ -308,11 +292,9 @@ fn receive_cctp_mint_cannot_credit_or_record_for_another_route() {
 }
 
 #[test]
-fn receive_cctp_mint_pins_both_circle_programs_and_the_route_caller() {
+fn receive_cctp_mint_pins_both_circle_programs() {
     let mut svm = setup_svm();
     let dest = setup(&mut svm);
-    let (other_route, _) =
-        create_cctp_route_with_hash(&mut svm, &dest.payer, &dest.owner, dest.mint, [0x2B; 32]);
     let message = dest.message();
     let bytes = message.encode();
 
@@ -333,16 +315,6 @@ fn receive_cctp_mint_pins_both_circle_programs_and_the_route_caller() {
         receive_cctp_mint_ix(&accounts, bytes.clone(), dest.sign(&bytes)),
         &[],
         adapter_error(CctpAdapterError::InvalidRecipientProgram),
-        CCTP_ADAPTER_PROGRAM_ID,
-    );
-
-    let mut accounts = dest.accounts();
-    accounts.route_caller = derive_cctp_route_caller(&other_route);
-    dest.assert_rejected(
-        &mut svm,
-        receive_cctp_mint_ix(&accounts, bytes.clone(), dest.sign(&bytes)),
-        &[],
-        anchor_error(ErrorCode::ConstraintSeeds),
         CCTP_ADAPTER_PROGRAM_ID,
     );
 }

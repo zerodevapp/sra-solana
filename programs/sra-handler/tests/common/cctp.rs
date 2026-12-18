@@ -29,7 +29,7 @@ use sra_common::{
         FINALITY_THRESHOLD_FINALIZED, SOLANA_CCTP_DOMAIN,
     },
     instruction_data::encode_anchor_instruction_data,
-    seeds::{SEED_CCTP_ROUTE_CALLER, SEED_VERIFIED_FILL},
+    seeds::SEED_VERIFIED_FILL,
 };
 
 use super::*;
@@ -71,14 +71,6 @@ fn sample_remote_token_messenger() -> [u8; 32] {
 
 fn sample_burn_token() -> [u8; 32] {
     evm_bytes32(0x52)
-}
-
-pub fn derive_cctp_route_caller(route: &Pubkey) -> Pubkey {
-    Pubkey::find_program_address(
-        &[SEED_CCTP_ROUTE_CALLER, route.as_ref()],
-        &CCTP_ADAPTER_PROGRAM_ID,
-    )
-    .0
 }
 
 fn minter_pda(seeds: &[&[u8]]) -> (Pubkey, u8) {
@@ -394,7 +386,7 @@ pub fn receive_cctp_mint_accounts_for(
     sra_cctp_adapter::accounts::ReceiveCctpMint {
         payer: *payer,
         route: *route,
-        route_caller: derive_cctp_route_caller(route),
+        caller: *payer,
         verified_fill: derive_cctp_verified_fill_pda(nonce).0,
         route_vault: derive_ata(route, mint),
         message_transmitter_program: CCTP_MESSAGE_TRANSMITTER_V2_ID,
@@ -473,36 +465,6 @@ pub fn circle_receive_message_ix(
             AccountMeta::new_readonly(a.token_messenger_minter_program, false),
         ],
         data: encode_anchor_instruction_data("receive_message", &(message, attestation)),
-    }
-}
-
-/// Wrap a MessageTransmitter instruction in the owner-signed
-/// `receive_as_route_caller`. The route caller PDA cannot sign the outer
-/// transaction, so its signer flag is dropped here and restored by the adapter.
-pub fn receive_as_route_caller_ix(
-    owner: &Pubkey,
-    route: &Pubkey,
-    transmitter_ix: &Instruction,
-) -> Instruction {
-    let route_caller = derive_cctp_route_caller(route);
-    let mut accounts = sra_cctp_adapter::accounts::ReceiveAsRouteCaller {
-        owner: *owner,
-        route: *route,
-        route_caller,
-        message_transmitter_program: transmitter_ix.program_id,
-    }
-    .to_account_metas(None);
-    accounts.extend(transmitter_ix.accounts.iter().cloned().map(|mut meta| {
-        meta.is_signer &= meta.pubkey != route_caller;
-        meta
-    }));
-    Instruction {
-        program_id: CCTP_ADAPTER_PROGRAM_ID,
-        accounts,
-        data: sra_cctp_adapter::instruction::ReceiveAsRouteCaller {
-            transmitter_ix_data: transmitter_ix.data.clone(),
-        }
-        .data(),
     }
 }
 

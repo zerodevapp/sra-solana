@@ -12,7 +12,7 @@ use solana_keypair::Keypair;
 use solana_pubkey::Pubkey;
 use solana_signer::Signer;
 use solana_transaction_error::TransactionError;
-use sra_cctp_adapter::events::{CctpMintVerified, ReceivedAsRouteCaller};
+use sra_cctp_adapter::events::CctpMintVerified;
 use sra_cctp_adapter::utils::message::TestBurnMessage;
 use sra_cctp_adapter::CctpAdapterError;
 use sra_common::constants::{
@@ -119,7 +119,7 @@ impl Dest {
 
     fn bound_message(&self) -> TestBurnMessage {
         let mut message = self.message();
-        message.destination_caller = derive_cctp_route_caller(&self.route);
+        message.destination_caller = self.owner.pubkey();
         message
     }
 
@@ -153,17 +153,6 @@ impl Dest {
 
     fn third_party_receive_ix(&self, bytes: Vec<u8>, attestation: Vec<u8>) -> Instruction {
         circle_receive_message_ix(&self.accounts(), self.payer.pubkey(), bytes, attestation)
-    }
-
-    fn route_caller_receive_ix(&self, message: &TestBurnMessage) -> Instruction {
-        let bytes = message.encode();
-        let attestation = self.sign(&bytes);
-        circle_receive_message_ix(
-            &self.accounts(),
-            derive_cctp_route_caller(&self.route),
-            bytes,
-            attestation,
-        )
     }
 
     fn verify(&self, svm: &mut LiteSVM, bytes: Vec<u8>, attestation: Vec<u8>) -> TxResult {
@@ -250,7 +239,7 @@ impl Dest {
 mod atomic;
 #[path = "receive_cctp_mint/budget.rs"]
 mod budget;
-#[path = "receive_cctp_mint/owner_relay.rs"]
-mod owner_relay;
+#[path = "receive_cctp_mint/owner_bound.rs"]
+mod owner_bound;
 #[path = "receive_cctp_mint/third_party.rs"]
 mod third_party;

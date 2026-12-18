@@ -11,8 +11,8 @@ fn receive_and_finalize_fit_one_v1_transaction() {
     ];
 
     for (label, ixs, expected_size, expected_accounts) in [
-        ("receive", &ixs[..1], 1_365, 22),
-        ("receive+finalize", &ixs[..], 1_611, 27),
+        ("receive", &ixs[..1], 1_333, 21),
+        ("receive+finalize", &ixs[..], 1_579, 26),
     ] {
         let transaction = build_v1_transaction(
             &dest.payer,
@@ -28,6 +28,28 @@ fn receive_and_finalize_fit_one_v1_transaction() {
         assert_eq!(size, expected_size);
         assert_eq!(accounts, expected_accounts);
     }
+}
+
+#[test]
+fn owner_bound_receive_and_finalize_fit_one_v1_transaction() {
+    let mut svm = setup_svm();
+    let dest = setup(&mut svm);
+    let mut accounts = dest.accounts();
+    accounts.caller = dest.owner.pubkey();
+    let ixs = [
+        receive_cctp_mint_ix(&accounts, dest.bound_message().encode(), vec![0u8; 2 * 65]),
+        dest.finalize_ix(),
+    ];
+    let transaction = build_v1_transaction(
+        &dest.payer,
+        &[&dest.owner],
+        &ixs,
+        svm.latest_blockhash(),
+        DEFAULT_V1_CONFIG,
+    )
+    .expect("owner-bound receive and finalize fit a v1 transaction");
+    assert_eq!(serialized_v1_len(&transaction), 1_675);
+    assert_eq!(transaction.message.static_account_keys().len(), 27);
 }
 
 fn receive_and_finalize_under_budget(signatures: usize) {

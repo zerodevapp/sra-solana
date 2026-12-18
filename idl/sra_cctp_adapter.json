@@ -335,75 +335,6 @@
       ]
     },
     {
-      "name": "receive_as_route_caller",
-      "discriminator": [
-        215,
-        46,
-        203,
-        166,
-        83,
-        40,
-        74,
-        4
-      ],
-      "accounts": [
-        {
-          "name": "owner",
-          "signer": true,
-          "relations": [
-            "route"
-          ]
-        },
-        {
-          "name": "route"
-        },
-        {
-          "name": "route_caller",
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  100,
-                  101,
-                  115,
-                  116,
-                  105,
-                  110,
-                  97,
-                  116,
-                  105,
-                  111,
-                  110,
-                  95,
-                  99,
-                  97,
-                  108,
-                  108,
-                  101,
-                  114
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "route"
-              }
-            ]
-          }
-        },
-        {
-          "name": "message_transmitter_program",
-          "address": "CCTPV2Sm4AdWt5296sk4P66VBZ7bEhcARwFaaS9YPbeC"
-        }
-      ],
-      "args": [
-        {
-          "name": "transmitter_ix_data",
-          "type": "bytes"
-        }
-      ]
-    },
-    {
       "name": "receive_cctp_mint",
       "discriminator": [
         248,
@@ -425,38 +356,8 @@
           "name": "route"
         },
         {
-          "name": "route_caller",
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  100,
-                  101,
-                  115,
-                  116,
-                  105,
-                  110,
-                  97,
-                  116,
-                  105,
-                  111,
-                  110,
-                  95,
-                  99,
-                  97,
-                  108,
-                  108,
-                  101,
-                  114
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "route"
-              }
-            ]
-          }
+          "name": "caller",
+          "signer": true
         },
         {
           "name": "verified_fill",
@@ -1105,19 +1006,6 @@
         234,
         18
       ]
-    },
-    {
-      "name": "ReceivedAsRouteCaller",
-      "discriminator": [
-        92,
-        91,
-        180,
-        246,
-        238,
-        79,
-        193,
-        101
-      ]
     }
   ],
   "errors": [
@@ -1535,26 +1423,6 @@
                 "type": "u16"
               }
             ]
-          }
-        ]
-      }
-    },
-    {
-      "name": "ReceivedAsRouteCaller",
-      "type": {
-        "kind": "struct",
-        "fields": [
-          {
-            "name": "route",
-            "type": "pubkey"
-          },
-          {
-            "name": "owner",
-            "type": "pubkey"
-          },
-          {
-            "name": "route_caller",
-            "type": "pubkey"
           }
         ]
       }

@@ -38,8 +38,7 @@
 mod common;
 
 use common::cctp::{
-    attester_address, derive_cctp_route_caller, derive_cctp_verified_fill_pda,
-    derive_used_nonce_pda, verify_cctp_mint_ix,
+    attester_address, derive_cctp_verified_fill_pda, derive_used_nonce_pda, verify_cctp_mint_ix,
 };
 use common::dest_e2e::*;
 use common::surfpool::*;
@@ -427,10 +426,11 @@ fn dest_e2e_real_cctp_fee_executed_happy_path() {
 fn cctp_atomic_happy_path(fee_executed: u64, bind_caller: bool) {
     let fx = SurfpoolDestFixture::bootstrap(CCTP_ADAPTER_PROGRAM_ID).expect("bootstrap fixture");
     let caller = if bind_caller {
-        derive_cctp_route_caller(&fx.route)
+        fx.owner.pubkey()
     } else {
         Pubkey::default()
     };
+    let receiver = if bind_caller { &fx.owner } else { &fx.relayer };
     let msg = fx
         .craft_attested_message(0, OUTPUT_AMOUNT, CCTP_MAX_FEE, fee_executed, caller)
         .expect("craft atomic message");
@@ -452,7 +452,7 @@ fn cctp_atomic_happy_path(fee_executed: u64, bind_caller: bool) {
     let mut invalid = msg.clone();
     invalid.attestation = split.attestation.clone();
     let err = fx
-        .atomic_receive(&fx.relayer, &invalid)
+        .atomic_receive(receiver, &invalid)
         .expect_err("Circle must authenticate the message bytes")
         .to_string();
     assert!(err.contains("InvalidAttesterSignature"), "{err}");
@@ -466,7 +466,7 @@ fn cctp_atomic_happy_path(fee_executed: u64, bind_caller: bool) {
     assert_eq!(fx.token_amount(&fx.route_vault).unwrap(), ROUTE_VAULT_DUST);
 
     let logs = fx
-        .atomic_receive(&fx.relayer, &msg)
+        .atomic_receive(receiver, &msg)
         .expect("Circle mint and fill record succeed atomically");
     assert_program_ran(&logs, "CCTP adapter", &CCTP_ADAPTER_PROGRAM_ID, 1);
     assert_program_ran(
@@ -498,8 +498,8 @@ fn cctp_atomic_happy_path(fee_executed: u64, bind_caller: bool) {
     assert_eq!(evidence.expected_amount, delivered);
 
     let err = fx
-        .atomic_receive(&fx.payer, &msg)
-        .expect_err("the record cannot be created twice")
+        .verify_and_finalize_cctp(&msg)
+        .expect_err("legacy verification cannot recreate the record")
         .to_string();
     assert!(
         err.contains("already in use") && err.contains(&verified_fill.to_string()),

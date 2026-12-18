@@ -28,11 +28,6 @@ pub const SEED_ASSET_FEE_TIER: &[u8] = b"asset_fee_tier";
 // Adapter-owned
 pub const SEED_ADAPTER_AUTHORITY: &[u8] = b"adapter_authority";
 pub const SEED_VERIFIED_FILL: &[u8] = b"verified_fill";
-/// Per-route PDA the CCTP adapter signs with as Circle's destination caller.
-/// Programs named by a received message can observe that signature, so the
-/// PDA must never hold funds or be an authority over anything, and this
-/// prefix must not seed any other role.
-pub const SEED_CCTP_ROUTE_CALLER: &[u8] = b"destination_caller";
 
 /// Signer seeds for the `adapter_authority` PDA that owns adapter custody —
 /// the single source for the seed scheme shared by the deposit and recovery

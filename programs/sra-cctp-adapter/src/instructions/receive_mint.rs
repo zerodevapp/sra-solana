@@ -5,14 +5,14 @@ use anchor_spl::{
 };
 use solana_program::{
     instruction::{AccountMeta, Instruction},
-    program::invoke_signed,
+    program::invoke,
 };
 use sra_common::{
     constants::{
         chain_id_for_cctp_domain, CCTP_MESSAGE_TRANSMITTER_V2_ID, CCTP_TOKEN_MESSENGER_MINTER_V2_ID,
     },
     instruction_data::encode_anchor_instruction_data,
-    seeds::{SEED_CCTP_ROUTE_CALLER, SEED_VERIFIED_FILL},
+    seeds::SEED_VERIFIED_FILL,
     types::SolanaSraRoute,
 };
 
@@ -31,9 +31,7 @@ pub struct ReceiveCctpMint<'info> {
     #[account(mut)]
     pub payer: Signer<'info>,
     pub route: Box<Account<'info, SolanaSraRoute>>,
-    /// CHECK: signer-only PDA presented to Circle as the destination caller.
-    #[account(seeds = [SEED_CCTP_ROUTE_CALLER, route.key().as_ref()], bump)]
-    pub route_caller: UncheckedAccount<'info>,
+    pub caller: Signer<'info>,
     #[account(
         init,
         payer = payer,
@@ -110,7 +108,7 @@ pub fn handler(
     let a = &ctx.accounts;
     let (accounts, infos): (Vec<AccountMeta>, Vec<AccountInfo>) = [
         (a.payer.to_account_info(), true, true),
-        (a.route_caller.to_account_info(), true, false),
+        (a.caller.to_account_info(), true, false),
         (a.transmitter_authority.to_account_info(), false, false),
         (a.message_transmitter.to_account_info(), false, false),
         (a.used_nonce.to_account_info(), false, true),
@@ -160,18 +158,13 @@ pub fn handler(
     .unzip();
 
     let vault_before = ctx.accounts.route_vault.amount;
-    invoke_signed(
+    invoke(
         &Instruction {
             program_id: CCTP_MESSAGE_TRANSMITTER_V2_ID,
             accounts,
             data: encode_anchor_instruction_data("receive_message", &(message, attestation)),
         },
         &infos,
-        &[&[
-            SEED_CCTP_ROUTE_CALLER,
-            route_key.as_ref(),
-            &[ctx.bumps.route_caller],
-        ]],
     )?;
     ctx.accounts.route_vault.reload()?;
     let minted = ctx

@@ -42,11 +42,4 @@ pub mod sra_cctp_adapter {
     ) -> Result<()> {
         instructions::receive_mint::handler(ctx, message, attestation)
     }
-
-    pub fn receive_as_route_caller<'info>(
-        ctx: Context<'info, ReceiveAsRouteCaller<'info>>,
-        transmitter_ix_data: Vec<u8>,
-    ) -> Result<()> {
-        instructions::receive_as_route_caller::handler(ctx, transmitter_ix_data)
-    }
 }
