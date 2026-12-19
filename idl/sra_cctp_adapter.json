@@ -335,6 +335,108 @@
       ]
     },
     {
+      "name": "receive_cctp_mint",
+      "discriminator": [
+        248,
+        18,
+        207,
+        253,
+        143,
+        26,
+        1,
+        167
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "route"
+        },
+        {
+          "name": "caller",
+          "signer": true
+        },
+        {
+          "name": "verified_fill",
+          "writable": true
+        },
+        {
+          "name": "route_vault",
+          "writable": true
+        },
+        {
+          "name": "message_transmitter_program",
+          "address": "CCTPV2Sm4AdWt5296sk4P66VBZ7bEhcARwFaaS9YPbeC"
+        },
+        {
+          "name": "token_messenger_minter_program",
+          "address": "CCTPV2vPZJS2u2BBsUoscuikbYjnpFmbFsvVuJdgUMQe"
+        },
+        {
+          "name": "transmitter_authority"
+        },
+        {
+          "name": "message_transmitter"
+        },
+        {
+          "name": "used_nonce",
+          "writable": true
+        },
+        {
+          "name": "transmitter_event_authority"
+        },
+        {
+          "name": "token_messenger"
+        },
+        {
+          "name": "remote_token_messenger"
+        },
+        {
+          "name": "token_minter",
+          "writable": true
+        },
+        {
+          "name": "local_token",
+          "writable": true
+        },
+        {
+          "name": "token_pair"
+        },
+        {
+          "name": "fee_recipient_token_account",
+          "writable": true
+        },
+        {
+          "name": "custody_token_account",
+          "writable": true
+        },
+        {
+          "name": "minter_event_authority"
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "message",
+          "type": "bytes"
+        },
+        {
+          "name": "attestation",
+          "type": "bytes"
+        }
+      ]
+    },
+    {
       "name": "recover_stuck_custody",
       "discriminator": [
         9,
@@ -919,6 +1021,16 @@
       "code": 6015,
       "name": "InvalidDestinationUsdc",
       "msg": "Destination token must be native USDC with six decimals on the target chain"
+    },
+    {
+      "code": 6016,
+      "name": "NothingMinted",
+      "msg": "CCTP receive did not increase the route vault balance"
+    },
+    {
+      "code": 6017,
+      "name": "RouteOwnerRequired",
+      "msg": "Only the route owner may verify a previously received CCTP mint"
     }
   ],
   "types": [

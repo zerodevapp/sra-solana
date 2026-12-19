@@ -29,6 +29,7 @@ describe("sra-handler", () => {
       "recoverRouteToken",
       "recoverSourceSol",
       "recoverSourceVault",
+      "recoverUnverifiedFill",
       "removeAssetFeeTier",
       "removeProtocolFee",
       "retryActions",

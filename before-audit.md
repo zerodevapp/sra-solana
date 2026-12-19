@@ -14,8 +14,8 @@ The defining property: an SRA's routing policy (and, on the destination side, it
 
 There are two independent flows:
 
-- **Source (Solana → EVM):** tokens accumulate passively in an SRA-owned vault. The configured initiator submits a two-instruction transaction that validates the immutable routing policy, collects the protocol fee, hands net tokens to an allow-listed Across or CCTP v2 adapter, and executes that adapter's deposit. The owner does not sign each trigger. The EVM side then fills and executes — the EVM `sra-stx` contracts are unchanged by this repo.
-- **Destination (EVM → Solana):** an Across fill or a CCTP v2 mint delivers tokens into a route's vault; the matching adapter attests the delivery on-chain, the handler settles it, and an optional action engine runs the committed actions (transfers / verified swaps). Any non-terminal state has a recovery path.
+- **Source (Solana → EVM):** tokens accumulate passively in an SRA-owned vault. The configured initiator submits a two-instruction transaction that validates the immutable routing policy, collects the protocol fee, hands net tokens to an allow-listed Across or CCTP v2 adapter, and executes that adapter's deposit. The owner does not sign each trigger. The EVM side then fills and executes.
+- **Destination (EVM → Solana):** an Across fill or a CCTP v2 mint delivers tokens into a route's vault; the matching adapter attests the delivery on-chain, the handler settles it, and an optional action engine runs the committed actions (transfers / verified swaps). An EVM-to-Solana CCTP burn may use a zero destination caller for permissionless receipt or bind that caller to the route owner.
 
 This repo is the Solana counterpart to the EVM SRA contracts in the sibling `sra-stx/` tree. The EVM contracts require no changes to interoperate.
 
@@ -27,7 +27,7 @@ This repo is the Solana counterpart to the EVM SRA contracts in the sibling `sra
 | --- | --- | --- | --- |
 | `programs/sra-handler` | On-chain program | **Yes — primary** | Bridge- and target-agnostic. Source passive-vault authorization + policy validation + fee + custody handoff + routing event; destination fill settlement, action execution, recovery; fee administration. |
 | `programs/sra-across-adapter` | On-chain program | **Yes — primary** | Across-specific. Source: build the Across `deposit_now` call (empty message envelope) and CPI into Across. Destination: read the Across fill-status account and mint a `VerifiedFill` attestation. |
-| `programs/sra-cctp-adapter` | On-chain program | **Yes — primary** | CCTP v2-specific. Source: validate the domain, finality, and worst-case delivery quote, then burn canonical USDC through CCTP `deposit_for_burn`. Destination: re-verify Circle's attestation over the received message, confirm the executed-mint receipt, and mint a `VerifiedFill` attestation. |
+| `programs/sra-cctp-adapter` | On-chain program | **Yes — primary** | CCTP v2-specific. Source: validate the asset, domain, finality and delivery quote before burning native USDC. Destination: receive through Circle and record the measured credit atomically, or let the owner verify a separately received mint. |
 | `crates/sra-common` | Shared library crate | **Yes** | PDA seeds, shared account and trigger-wire types, constants, errors, the `u256_from_u64` EVM wire-word helper, fee/slippage math, and the signed-quote message layout. Compiled into the handler and adapters. |
 | `programs/mock-cctp` | Test-only program | **No — out of scope** | Minimal CCTP v2 stand-in used by LiteSVM source tests. |
 | `programs/mock-spoke-pool` | Test-only program | **No — out of scope** | Minimal Across SVM SpokePool stand-in used by LiteSVM/Surfpool tests. |
@@ -78,10 +78,12 @@ Result: tokens enter the selected bridge and the EVM target flow continues. If t
 
 **Fill lifecycle (deterministic; parts are permissionless):**
 
-1. Across fills output tokens into the route vault ATA, or a relayer submits CCTP `receive_message` and CCTP mints USDC into it (external, untrusted).
+1. Across fills output tokens into the route vault ATA. For CCTP, `receive_cctp_mint` invokes Circle and records the route vault credit in the same instruction. A zero-caller burn may also be received directly through Circle first.
 2. **`verify_across_fill` (Across adapter, permissionless)** — read the Across `FillStatusAccount` at its pinned PDA, confirm `Filled`, require that the fill amount is unambiguous at verification time, re-derive the relay hash from supplied relay data, cross-check recipient = route / output token = expected mint / origin chain = source chain, and mint a `VerifiedFill` PDA (`init` → replay-once). After the deadline and closure of the status account, `verify_across_fill_after_close` instead requires the route owner's signature.
 
-   **`verify_cctp_mint` (CCTP adapter, permissionless)** — re-verify Circle's attestation over `keccak256(message)` against the attester set and threshold read from the pinned MessageTransmitter state PDA (a port of Circle's `verify_attestation_signatures`); require the pinned `["used_nonce", nonce]` receipt to exist with `is_used`, proving `receive_message` executed; cross-check the header (version = transmitter version / destination domain = transmitter local domain / nonce = argument / recipient = TokenMessengerMinter) and the burn body (body version 1 / `mint_recipient` = route vault ATA / source domain → route source chain / `fee_executed ≤ max_fee < amount`); and mint a `VerifiedFill` PDA keyed by the CCTP nonce (`init` → replay-once) with `amount = amount − fee_executed` and `expected_amount = amount − max_fee`. `destination_caller` (receive is permissionless) and `hook_data` (carries no funds) are deliberately not checked.
+   **`receive_cctp_mint` (CCTP adapter, permissionless for zero-caller burns)** — invoke Circle with the exact message and attestation, measure the route vault increase, and create the nonce-keyed `VerifiedFill` atomically. The adapter forwards a transaction signer as Circle’s caller: any signer can receive a zero-caller burn, while an owner-bound burn requires the owner’s signature. The owner can receive directly through Circle if the adapter rejects an owner-bound burn.
+
+   **`verify_cctp_mint` (CCTP adapter, route owner signs)** — for a mint received separately, re-verify the attestation against Circle’s current signer set and require its used nonce. The owner must use the executed message because the nonce account records neither its fee nor its bytes. If verification is impossible, `recover_unverified_fill` returns an explicit amount to an owner-controlled token account and retires the fill ID without running actions.
 3. **`finalize_fill` (handler, permissionless)** — require `!paused`; require the `VerifiedFill`'s owning program is in `allowed_adapters`; deserialize and re-validate every field; move the full verified amount route vault → execution vault (execution authority PDA signs); `init` a `FillReceipt` replay marker with status `Finalized`. **No fee is taken here** — fees are source-side only.
 4. **`execute_actions` (handler, permissionless but executor-gated)** — require an executor in `allowed_executors` and `!paused`; run the committed `action_config` (hash-verified against the route). Two-pass: structural problems (frozen ATA, missing account) soft-fail to `ActionsFailed`; a CPI revert or `min_out` shortfall hard-fails the whole transaction. Success → `ActionsSucceeded`.
 
@@ -131,8 +133,9 @@ The authorization column is the single most important thing to verify against th
 | `execute_actions` | **Permissionless**, but executor must be in `allowed_executors` | `!paused`; receipt status `Finalized`; per-action account/ATA pinning; VerifiedCpi program loader-owned + executable + pinned; signed-quote verification. |
 | `retry_actions` | Owner (signs, `has_one`) | Receipt status `ActionsFailed`; identical execution path to `execute_actions`. |
 | `recover_funds` | Owner (signs, `has_one`) | Receipt status ∈ {`Finalized`, `ActionsFailed`}; transfers that receipt's amount from the execution vault to the owner ATA; status → `Recovered`. |
-| `recover_route_token` | Owner (signs, `has_one`) | Returns a route- or execution-authority-controlled token balance to the owner's ATA, except the canonical expected-mint execution vault. Supports legacy SPL Token and Token-2022. |
+| `recover_route_token` | Owner (signs, `has_one`) | Returns a route- or execution-authority-controlled token balance of a mint other than the route's expected mint to the owner's ATA. Supports legacy SPL Token and Token-2022. |
 | `recover_route_sol` | Owner (signs, `has_one`) | Returns SOL above route rent or all SOL held by the system-owned execution authority PDA. |
+| `recover_unverified_fill` | Owner (signs, `has_one`) | Transfers an explicit route-mint amount to an owner-controlled token account; initializes that fill ID's receipt as terminal `Recovered`. |
 
 ### 4.3 Fee administration (handler, shared)
 
@@ -155,7 +158,8 @@ All gated by the `FeeConfig` **admin** (single key, transferable via a two-step 
 | `recover_stuck_custody` (both source adapters) | SRA owner (signs) | Refund that adapter's stranded custody ATA to the owner; this does not withdraw the source SRA vault. |
 | `verify_across_fill` | **Permissionless** | Read Across fill status (must be `Filled`); reject ambiguous slow-fill amounts; re-derive relay hash; cross-check all routing fields and chain ID; mint `VerifiedFill` PDA. |
 | `verify_across_fill_after_close` | Route owner (signs) | After `fill_deadline`, require the canonical status PDA to be System-owned and empty; revalidate the relay and route before minting the ordinary `VerifiedFill`. |
-| `verify_cctp_mint` | **Permissionless** | Re-verify Circle's attestation against the live attester set and threshold; require the executed `used_nonce` receipt; cross-check domains, nonce, recipient program, route-vault mint recipient, source chain, and fee bounds; mint `VerifiedFill` PDA keyed by the CCTP nonce. |
+| `receive_cctp_mint` | Any signer for a zero-caller burn; the named caller otherwise | Invoke Circle, measure the route-vault credit, and create the nonce-keyed `VerifiedFill` in one instruction. |
+| `verify_cctp_mint` | Route owner (signs as payer) | For an already received mint, re-verify the attestation against Circle's live signers and used nonce; check the route, mint, chain, and fee fields before creating `VerifiedFill`. The owner chooses the executed message because the nonce does not bind its bytes. |
 
 ---
 
@@ -204,7 +208,7 @@ There are **three distinct signing authorities** on the destination side — the
 | **Quoter** | Trusted per-route (address committed in the action) | Signs a `min_amount_out` bound for each verified-CPI action; only the committed quoter's signature is accepted. |
 | **Adapter program** | Trusted per SRA/route (must be in `allowed_adapters`) | Receives source net custody and performs the bridge CPI; on destination, mints the `VerifiedFill` proof. A compromised **allow-listed** adapter can take source custody or lie about destination amount/mint/chain — this is the sharpest trust edge. |
 | **Across SpokePool** | Trusted, pinned by constant | Custodies bridged funds; fills routes. |
-| **Circle CCTP v2** (attesters, MessageTransmitter, TokenMessengerMinter) | Trusted, programs pinned by constant | Burns source USDC and mints destination USDC once the attesters sign the message. `verify_cctp_mint` re-checks the attestation against the attester set read at verification time. |
+| **Circle CCTP v2** (attesters, MessageTransmitter, TokenMessengerMinter) | Trusted, programs pinned by constant | Burns source USDC and mints destination USDC once the attesters sign the message. Atomic receive uses Circle's live checks; legacy verification re-checks the attestation against the later signer set. |
 | **Inner target programs** (swaps, etc.) | **Untrusted** | Run via scratch-bounded CPI with a pinned destination and a balance-diff output floor. |
 
 **Assets at risk:** passively deposited source-vault and adapter-custody balances, the full destination fill amount (in route/execution vaults), and any action input. The most consequential compromise is an allow-listed adapter, followed by a compromised configured initiator for its SRA, a dishonest committed quoter, and weaknesses in verified-CPI account pinning.
@@ -217,7 +221,7 @@ On the source side, `trigger` may be signed only by the configured initiator, sp
 
 The following properties are the load-bearing destination invariants. Each is a good audit target — try to break it.
 
-1. **Fill and amount authenticity.** An Across `VerifiedFill` can only correspond to a real Across fill: the `FillStatusAccount` is pinned to the canonical SpokePool, and the relay data is byte-bound to the fill's relay hash. The original output amount is recorded only while slow filling has not become possible or when the relay has no slow-fill window, so `Filled` uniquely implies an exact fast fill. A CCTP `VerifiedFill` can only correspond to an executed mint into the route vault: the attester signatures bind the message bytes, the pinned `used_nonce` receipt proves `receive_message` ran, and `mint_recipient` must be the route vault ATA. It records the delivered `amount − fee_executed`.
+1. **Fill and amount authenticity.** Across evidence is bound to the canonical fill-status account and relay hash, subject to the documented owner fallback after closure. `receive_cctp_mint` records the actual route vault credit from Circle’s receive. Legacy CCTP verification relies on the owner to select the executed attested message for a used nonce.
 2. **Per-route adapter trust.** Only attestations owned by a program in `allowed_adapters` are honored; any other `VerifiedFill` is inert.
 3. **Replay-once at two layers.** `VerifiedFill` (`init` per adapter + fill ID: the Across relay hash or the CCTP nonce) and `FillReceipt` (`init` per route+fill_id, never closeable).
 4. **Custody moves are PDA-signed.** Every token move is signed by a handler-controlled PDA (route / execution authority / scratch authority). Relayers supply accounts, never signing authority.
@@ -278,7 +282,7 @@ The engine locates the ed25519 signature via the Instructions sysvar, verifies i
 | System Program | all | Account allocation. |
 | Across SVM SpokePool | Across adapter | Source: CPI `deposit_now`. Destination: read the pinned `FillStatusAccount` (no CPI). |
 | Circle CCTP v2 TokenMessengerMinter | CCTP adapter | Source: CPI `deposit_for_burn` (IDL vendored from `circlefin/solana-cctp-contracts@ec16e95`). |
-| Circle CCTP v2 MessageTransmitter | CCTP adapter | Destination: read the pinned state PDA (attester set, threshold, local domain, version) and the `used_nonce` receipt as exact layouts (no CPI). |
+| Circle CCTP v2 MessageTransmitter | CCTP adapter | Destination: CPI `receive_message` and measure the credit; legacy verification reads the pinned transmitter and used-nonce accounts. |
 | Untrusted target program | handler (verified-CPI engine) | Dynamic action CPI, contained per §7. |
 | Instructions sysvar | handler + adapter | Paired source/adapter instruction attestation; ed25519 quote location. |
 | `secp256k1_recover` syscall | CCTP adapter | Recover attester addresses from CCTP attestation signatures. |
@@ -339,6 +343,8 @@ cargo test -p sra-handler --test passive_trigger
 cargo test -p sra-handler --test passive_cctp
 cargo test -p sra-handler --test passive_across
 cargo test -p sra-handler --test verify_cctp_mint
+cargo test -p sra-handler --test receive_cctp_mint
+cargo test -p sra-handler --test unverified_fill_recovery
 
 # 2. Anchor + mocha smoke test (asserts the generated client surface).
 NO_DNA=1 anchor test --skip-build --validator legacy
@@ -361,7 +367,7 @@ The Rust LiteSVM tests are the source of truth for behaviour; the TS suite is a 
 
 ## 14. Suggested audit focus, in priority order
 
-1. **`VerifiedFill` production and consumption.** Review both Across verification paths (relay-hash re-derivation, fill-status pinning, amount ambiguity, owner fallback trust), `verify_cctp_mint` (attestation re-verification, the `used_nonce` receipt, fixed-offset message parsing), and `finalize_fill`'s raw-bytes deserialization, adapter allowlist, and full-field re-validation. This is the money boundary.
+1. **`VerifiedFill` production and consumption.** Review both Across verification paths, CCTP atomic receive and measured credit, owner relay, legacy owner-signed verification, and `finalize_fill`’s adapter and field checks. Review the owner exit’s fill-ID retirement.
 2. **The verified-CPI engine** (`execute_actions` / `verified_engine`): scratch bounding, authority separation, destination pinning, `min_out` balance-diff, account-template resolution of Free vs Fixed slots, and signed-quote verification. Try to smuggle value out via a hostile account set.
 3. **Replay and state machine.** `FillReceipt` transitions, `init`-not- `init_if_needed`, the no-strand exit paths, and the pause gate coverage.
 4. **Paired-instruction attestation** on the source side — can either half run in isolation, or with a substituted counterpart?

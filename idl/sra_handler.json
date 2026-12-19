@@ -1824,6 +1824,103 @@
       "args": []
     },
     {
+      "name": "recover_unverified_fill",
+      "discriminator": [
+        158,
+        203,
+        182,
+        81,
+        76,
+        170,
+        105,
+        241
+      ],
+      "accounts": [
+        {
+          "name": "payer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "owner",
+          "signer": true,
+          "relations": [
+            "route"
+          ]
+        },
+        {
+          "name": "route"
+        },
+        {
+          "name": "fill_receipt",
+          "writable": true,
+          "pda": {
+            "seeds": [
+              {
+                "kind": "const",
+                "value": [
+                  102,
+                  105,
+                  108,
+                  108,
+                  95,
+                  114,
+                  101,
+                  99,
+                  101,
+                  105,
+                  112,
+                  116
+                ]
+              },
+              {
+                "kind": "account",
+                "path": "route"
+              },
+              {
+                "kind": "arg",
+                "path": "fill_id"
+              }
+            ]
+          }
+        },
+        {
+          "name": "expected_mint"
+        },
+        {
+          "name": "route_token_account",
+          "writable": true
+        },
+        {
+          "name": "owner_token_account",
+          "writable": true
+        },
+        {
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
+        },
+        {
+          "name": "system_program",
+          "address": "11111111111111111111111111111111"
+        }
+      ],
+      "args": [
+        {
+          "name": "fill_id",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "amount",
+          "type": "u64"
+        }
+      ]
+    },
+    {
       "name": "remove_asset_fee_tier",
       "discriminator": [
         60,
@@ -3482,6 +3579,19 @@
         79,
         65
       ]
+    },
+    {
+      "name": "UnverifiedFillRecovered",
+      "discriminator": [
+        221,
+        76,
+        86,
+        20,
+        156,
+        0,
+        49,
+        136
+      ]
     }
   ],
   "types": [
@@ -4980,6 +5090,35 @@
                 32
               ]
             }
+          }
+        ]
+      }
+    },
+    {
+      "name": "UnverifiedFillRecovered",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "route",
+            "type": "pubkey"
+          },
+          {
+            "name": "owner",
+            "type": "pubkey"
+          },
+          {
+            "name": "fill_id",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "amount",
+            "type": "u64"
           }
         ]
       }

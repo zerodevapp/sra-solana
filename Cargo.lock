@@ -2548,6 +2548,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "mock-cctp-transmitter"
+version = "0.1.0"
+dependencies = [
+ "anchor-lang",
+ "solana-program",
+]
+
+[[package]]
 name = "mock-spoke-pool"
 version = "0.1.0"
 dependencies = [

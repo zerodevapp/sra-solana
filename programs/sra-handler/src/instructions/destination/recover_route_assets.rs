@@ -1,5 +1,4 @@
 use anchor_lang::prelude::*;
-use anchor_spl::associated_token::get_associated_token_address_with_program_id;
 use anchor_spl::token_interface::{
     transfer_checked, Mint, TokenAccount, TokenInterface, TransferChecked,
 };
@@ -69,18 +68,11 @@ pub(crate) fn recover_token_handler(
         authority,
         SraError::InvalidRecoveryAccount
     );
-    if from_execution_authority {
-        let execution_vault = get_associated_token_address_with_program_id(
-            &authority,
-            &route.expected_mint,
-            &ctx.accounts.token_program.key(),
-        );
-        require_keys_neq!(
-            ctx.accounts.source_token_account.key(),
-            execution_vault,
-            SraError::ProtectedExecutionVault
-        );
-    }
+    require_keys_neq!(
+        ctx.accounts.mint.key(),
+        route.expected_mint,
+        SraError::ProtectedExpectedMint
+    );
 
     let amount = ctx.accounts.source_token_account.amount;
     require!(amount > 0, SraError::NothingToRecover);

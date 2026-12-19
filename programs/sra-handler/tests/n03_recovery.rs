@@ -160,7 +160,7 @@ fn route_owner_recovers_unsupported_tokens_from_both_authorities() {
 }
 
 #[test]
-fn route_recovery_protects_execution_vault_and_foreign_token_accounts() {
+fn route_recovery_protects_expected_mint_and_foreign_token_accounts() {
     let mut svm = setup_svm();
     let payer = funded_keypair(&mut svm, 10 * SOL);
     let owner = funded_keypair(&mut svm, SOL);
@@ -186,7 +186,7 @@ fn route_recovery_protects_execution_vault_and_foreign_token_accounts() {
         .expect_err("receipt vault must reject direct recovery")
         .err
         .clone();
-    assert_sra_error(error, 0, SraError::ProtectedExecutionVault);
+    assert_sra_error(error, 0, SraError::ProtectedExpectedMint);
 
     let foreign = route_token_ix(
         owner.pubkey(),
@@ -224,7 +224,7 @@ fn route_recovery_protects_execution_vault_and_foreign_token_accounts() {
     assert_eq!(error, anchor_error(ErrorCode::ConstraintTokenOwner));
     assert_eq!(fetch_token_balance(&svm, &route_vault), 200_000);
     assert_eq!(fetch_token_balance(&svm, &payer_ata), 300_000);
-    send_ix(
+    let error = send_ix(
         &mut svm,
         route_token_ix(
             owner.pubkey(),
@@ -238,10 +238,38 @@ fn route_recovery_protects_execution_vault_and_foreign_token_accounts() {
         &payer,
         &[&owner],
     )
-    .expect("owner can recover an unverifiable route balance");
+    .expect_err("expected mint must use fill-scoped recovery")
+    .err
+    .clone();
+    assert_sra_error(error, 0, SraError::ProtectedExpectedMint);
+    assert_eq!(fetch_token_balance(&svm, &route_vault), 200_000);
+    assert_eq!(fetch_token_balance(&svm, &execution_vault), 500_000);
+    assert_eq!(fetch_token_balance(&svm, &owner_ata), 0);
+
+    let fill_id = [7; 32];
+    send_ix(
+        &mut svm,
+        common::custody::recover_unverified_fill_ix(
+            &payer.pubkey(),
+            &owner.pubkey(),
+            &route,
+            fill_id,
+            200_000,
+            &mint,
+            &route_vault,
+            &owner_ata,
+        ),
+        &payer,
+        &[&owner],
+    )
+    .expect("expected mint recovery must retire the fill ID");
     assert_eq!(fetch_token_balance(&svm, &route_vault), 0);
     assert_eq!(fetch_token_balance(&svm, &execution_vault), 500_000);
     assert_eq!(fetch_token_balance(&svm, &owner_ata), 200_000);
+    assert_eq!(
+        status(&svm, &derive_fill_receipt_pda(&route, &fill_id).0),
+        sra_common::types::ExecutionStatus::Recovered
+    );
 }
 
 #[test]

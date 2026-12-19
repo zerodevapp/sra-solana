@@ -128,6 +128,14 @@ pub mod sra_handler {
         )
     }
 
+    pub fn recover_unverified_fill(
+        ctx: Context<RecoverUnverifiedFill>,
+        fill_id: [u8; 32],
+        amount: u64,
+    ) -> Result<()> {
+        instructions::destination::recover_unverified_fill::handler(ctx, fill_id, amount)
+    }
+
     pub fn initialize_fee_config(
         ctx: Context<InitializeFeeConfig>,
         fee_recipient: Pubkey,

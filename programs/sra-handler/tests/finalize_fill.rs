@@ -770,9 +770,9 @@ fn finalize_fill_consumes_cctp_verified_fill_end_to_end() {
     let attestation = sign_attestation(&message, &[&attester]);
     send_ix(
         &mut svm,
-        verify_cctp_mint_ix(&payer.pubkey(), &route, nonce, message, attestation),
+        verify_cctp_mint_ix(&owner.pubkey(), &route, nonce, message, attestation),
         &payer,
-        &[],
+        &[&owner],
     )
     .expect("verify_cctp_mint should succeed");
 

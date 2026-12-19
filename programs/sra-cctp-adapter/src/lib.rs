@@ -34,4 +34,12 @@ pub mod sra_cctp_adapter {
     ) -> Result<()> {
         instructions::verify_mint::handler(ctx, nonce, message, attestation)
     }
+
+    pub fn receive_cctp_mint(
+        ctx: Context<ReceiveCctpMint>,
+        message: Vec<u8>,
+        attestation: Vec<u8>,
+    ) -> Result<()> {
+        instructions::receive_mint::handler(ctx, message, attestation)
+    }
 }
