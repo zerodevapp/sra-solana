@@ -49,6 +49,7 @@ fn recover_route_token(
     route: Pubkey,
     mint: Pubkey,
     token_program: Pubkey,
+    noncanonical_destination: bool,
 ) {
     let create_account = if token_program == TOKEN_2022_PROGRAM_ID {
         create_ata_2022
@@ -56,7 +57,11 @@ fn recover_route_token(
         create_ata
     };
     let source = create_account(svm, payer, &route, &mint);
-    let destination = create_account(svm, payer, &owner.pubkey(), &mint);
+    let destination = if noncanonical_destination {
+        common::custody::create_token_account(svm, payer, &token_program, &mint, &owner.pubkey())
+    } else {
+        create_account(svm, payer, &owner.pubkey(), &mint)
+    };
     if token_program == TOKEN_2022_PROGRAM_ID {
         mint_to_2022(svm, payer, payer, &mint, &source, 400_000);
     } else {
@@ -70,7 +75,15 @@ fn recover_route_token(
         destination,
         token_program,
     );
-    send_ix(svm, ix.clone(), payer, &[owner]).expect("route token recovery");
+    let metadata =
+        send_ix_with_meta(svm, ix.clone(), payer, &[owner]).expect("route token recovery");
+    let event = extract_anchor_event::<sra_handler::events::RouteTokenRecovered>(&metadata.logs)
+        .expect("RouteTokenRecovered event");
+    assert_eq!(event.route, route);
+    assert_eq!(event.owner, owner.pubkey());
+    assert_eq!(event.source_token_account, source);
+    assert_eq!(event.mint, mint);
+    assert_eq!(event.amount, 400_000);
     assert_eq!(fetch_token_balance(svm, &source), 0);
     assert_eq!(fetch_token_balance(svm, &destination), 400_000);
     let error = send_ix(svm, ix, payer, &[owner])
@@ -98,6 +111,7 @@ fn route_owner_recovers_unrelated_legacy_and_token_2022_mints() {
         route,
         legacy_mint,
         TOKEN_PROGRAM_ID,
+        true,
     );
     recover_route_token(
         &mut svm,
@@ -106,6 +120,7 @@ fn route_owner_recovers_unrelated_legacy_and_token_2022_mints() {
         route,
         token_2022_mint,
         TOKEN_2022_PROGRAM_ID,
+        false,
     );
     assert_eq!(fetch_route(&svm, &route).owner, owner.pubkey());
 }
@@ -215,13 +230,18 @@ fn route_sol_recovery_preserves_rent_and_owner_authority() {
     )
     .unwrap();
     let owner_before = svm.get_account(&owner.pubkey()).unwrap().lamports;
-    send_ix(
+    let metadata = send_ix_with_meta(
         &mut svm,
         route_sol_ix(owner.pubkey(), route),
         &payer,
         &[&owner],
     )
     .unwrap();
+    let event = extract_anchor_event::<sra_handler::events::RouteSolRecovered>(&metadata.logs)
+        .expect("RouteSolRecovered event");
+    assert_eq!(event.route, route);
+    assert_eq!(event.owner, owner.pubkey());
+    assert_eq!(event.amount, 700_000);
     assert_eq!(svm.get_account(&route).unwrap(), route_before);
     assert_eq!(
         svm.get_account(&owner.pubkey()).unwrap().lamports,

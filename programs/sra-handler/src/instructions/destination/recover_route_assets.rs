@@ -26,9 +26,9 @@ pub struct RecoverRouteToken<'info> {
     pub source_token_account: InterfaceAccount<'info, TokenAccount>,
     #[account(
         mut,
-        associated_token::mint = mint,
-        associated_token::authority = owner,
-        associated_token::token_program = token_program,
+        token::mint = mint,
+        token::authority = owner,
+        token::token_program = token_program,
     )]
     pub owner_token_account: InterfaceAccount<'info, TokenAccount>,
     pub token_program: Interface<'info, TokenInterface>,
