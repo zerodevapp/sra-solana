@@ -10,7 +10,7 @@ fn owner_bound_burn_requires_owner_and_records_atomically() {
 
     dest.assert_rejected(
         &mut svm,
-        dest.third_party_receive_ix(bytes.clone(), dest.sign(&bytes)),
+        dest.receive_ix(&message),
         &[],
         custom(CIRCLE_INVALID_DESTINATION_CALLER),
         CCTP_MESSAGE_TRANSMITTER_V2_ID,

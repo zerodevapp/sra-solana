@@ -35,7 +35,7 @@ A source-side deposit is a 2-IX transaction: handler `trigger` followed by eithe
 
 For a zero-caller CCTP burn, any relayer can use `receive_cctp_mint` to mint and record atomically. Someone can also receive it directly through Circle first; then the route owner must use `verify_cctp_mint` with the executed message or `recover_unverified_fill` if its attestation no longer verifies. The used-nonce account does not record the executed fee or message.
 
-An origin integration may instead bind `destinationCaller` to the route owner’s Solana address. The owner then signs as the Circle caller for `receive_cctp_mint`, and can receive directly through Circle if the adapter rejects the burn. This gives up permissionless receipt for that burn. Do not bind new burns to the adapter’s former destination-caller PDA.
+An origin integration may instead bind `destinationCaller` to the route owner’s Solana address. The owner then signs as the Circle caller for `receive_cctp_mint`, and can receive directly through Circle if the adapter rejects the burn. This gives up permissionless receipt for that burn.
 
 The owner can also use `recover_unverified_fill` for a route-mint balance from an unsupported CCTP origin, an unverifiable Across fill, or a direct transfer. Supply the actual CCTP nonce or Across relay hash when one exists; use a distinct unused ID for a transfer without a fill. The instruction creates a terminal receipt for that ID, so later evidence for the same fill cannot spend a subsequent deposit. It supports the route's committed legacy token mint; unrelated mints and SOL are outside this exit.
 

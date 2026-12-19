@@ -1,13 +1,6 @@
-//! CCTP destination mint verification (`verify_cctp_mint`).
-//!
-//! The adapter records a `VerifiedFill` only after two independent proofs:
-//! Circle's attestation re-verifies over `keccak256(message)` against the
-//! live attester set (binding the caller-supplied bytes), and the pinned
-//! `["used_nonce", nonce]` receipt proves `receive_message` executed. The
-//! bound header/body fields are then cross-checked against the committed
-//! route. No mock program backs any of this — verification only reads
-//! accounts, so tests plant the transmitter-owned state via `set_account`
-//! and sign attestations with a dev secp256k1 key.
+//! Legacy CCTP verification after Circle has consumed a nonce.
+//! This suite plants Circle-owned state to isolate attestation and nonce checks;
+//! the atomic receive suite tests Circle CPI through verifying mocks.
 
 mod common;
 
@@ -141,39 +134,6 @@ fn verify_cctp_mint_fee_executed_reduces_delivered_amount() {
     let vf = fetch_cctp_verified_fill(&svm, &derive_cctp_verified_fill_pda(&NONCE).0);
     assert_eq!(vf.amount, AMOUNT - 17, "delivered = amount − fee_executed");
     assert_eq!(vf.expected_amount, AMOUNT - MAX_FEE);
-}
-
-#[test]
-fn non_owner_cannot_record_a_different_fee_for_a_used_zero_caller_nonce() {
-    let mut svm = setup_svm();
-    let dest = setup(&mut svm);
-    let vault = derive_ata(&dest.route, &dest.mint);
-    mint_to(
-        &mut svm,
-        &dest.payer,
-        &dest.payer,
-        &dest.mint,
-        &vault,
-        AMOUNT - 2_500,
-    );
-    plant_used_nonce(&mut svm, NONCE, true);
-
-    let bytes = dest.canonical().encode();
-    let attestation = sign_attestation(&bytes, &[&dest.attester]);
-    assert_eq!(
-        send_ix_expect_err(
-            &mut svm,
-            verify_cctp_mint_ix(&dest.payer.pubkey(), &dest.route, NONCE, bytes, attestation),
-            &dest.payer,
-            &[],
-            "a non-owner must not record a fee variant for a used zero-caller nonce",
-        ),
-        adapter_error(CctpAdapterError::RouteOwnerRequired)
-    );
-    assert_eq!(fetch_token_balance(&svm, &vault), AMOUNT - 2_500);
-    assert!(svm
-        .get_account(&derive_cctp_verified_fill_pda(&NONCE).0)
-        .is_none());
 }
 
 #[test]

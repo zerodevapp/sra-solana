@@ -14,8 +14,8 @@ The defining property: an SRA's routing policy (and, on the destination side, it
 
 There are two independent flows:
 
-- **Source (Solana → EVM):** tokens accumulate passively in an SRA-owned vault. The configured initiator submits a two-instruction transaction that validates the immutable routing policy, collects the protocol fee, hands net tokens to an allow-listed Across or CCTP v2 adapter, and executes that adapter's deposit. The owner does not sign each trigger. The EVM side then fills and executes. An origin integration may use a zero caller for permissionless receipt or bind the burn to the route owner for owner-signed receipt.
-- **Destination (EVM → Solana):** an Across fill or a CCTP v2 mint delivers tokens into a route's vault; the matching adapter attests the delivery on-chain, the handler settles it, and an optional action engine runs the committed actions (transfers / verified swaps). Any non-terminal state has a recovery path.
+- **Source (Solana → EVM):** tokens accumulate passively in an SRA-owned vault. The configured initiator submits a two-instruction transaction that validates the immutable routing policy, collects the protocol fee, hands net tokens to an allow-listed Across or CCTP v2 adapter, and executes that adapter's deposit. The owner does not sign each trigger. The EVM side then fills and executes.
+- **Destination (EVM → Solana):** an Across fill or a CCTP v2 mint delivers tokens into a route's vault; the matching adapter attests the delivery on-chain, the handler settles it, and an optional action engine runs the committed actions (transfers / verified swaps). An EVM-to-Solana CCTP burn may use a zero destination caller for permissionless receipt or bind that caller to the route owner.
 
 This repo is the Solana counterpart to the EVM SRA contracts in the sibling `sra-stx/` tree. The EVM contracts require no changes to interoperate.
 
@@ -155,7 +155,8 @@ All gated by the `FeeConfig` **admin** (single key, transferable via a two-step 
 | `recover_stuck_custody` (both source adapters) | SRA owner (signs) | Refund that adapter's stranded custody ATA to the owner; this does not withdraw the source SRA vault. |
 | `verify_across_fill` | **Permissionless** | Read Across fill status (must be `Filled`); reject ambiguous slow-fill amounts; re-derive relay hash; cross-check all routing fields and chain ID; mint `VerifiedFill` PDA. |
 | `verify_across_fill_after_close` | Route owner (signs) | After `fill_deadline`, require the canonical status PDA to be System-owned and empty; revalidate the relay and route before minting the ordinary `VerifiedFill`. |
-| `verify_cctp_mint` | **Permissionless** | Re-verify Circle's attestation against the live attester set and threshold; require the executed `used_nonce` receipt; cross-check domains, nonce, recipient program, route-vault mint recipient, source chain, and fee bounds; mint `VerifiedFill` PDA keyed by the CCTP nonce. |
+| `receive_cctp_mint` | Any signer for a zero-caller burn; the named caller otherwise | Invoke Circle, measure the route-vault credit, and create the nonce-keyed `VerifiedFill` in one instruction. |
+| `verify_cctp_mint` | Route owner (signs as payer) | For an already received mint, re-verify the attestation against Circle's live signers and used nonce; check the route, mint, chain, and fee fields before creating `VerifiedFill`. The owner chooses the executed message because the nonce does not bind its bytes. |
 
 ---
 

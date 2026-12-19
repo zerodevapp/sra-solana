@@ -7,7 +7,7 @@
 //! Running the route's actions is a separate instruction, so finalization
 //! always leaves the receipt `Finalized` (funds staged, no actions attempted).
 //!
-//! Every routing/amount value comes only from the relay-hash-bound
+//! Every routing/amount value comes only from the adapter-owned
 //! `VerifiedFill`; `fill_id` only seeds the receipt PDA and is cross-checked
 //! against the evidence.
 
@@ -90,12 +90,6 @@ pub(crate) fn handler(
         SraError::AdapterNotAllowed
     );
 
-    // 2b. Pin the evidence to its canonical PDA. The owner check alone is not
-    //     enough: an account merely *owned* by an allowlisted adapter can be
-    //     fabricated (create-elsewhere-then-reassign), but only the adapter's own
-    //     `verify_across_fill` init can place data at this PDA, and that requires
-    //     a genuine Across fill. The address is bound to the same `fill_id` arg
-    //     that seeds the receipt, so the receipt and the evidence name one fill.
     let (expected_verified_fill, _) = Pubkey::find_program_address(
         &[SEED_VERIFIED_FILL, verified_fill_owner.as_ref(), &fill_id],
         &verified_fill_owner,

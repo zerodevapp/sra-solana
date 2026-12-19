@@ -46,7 +46,7 @@ impl ThirdPartyMint {
         self.dest.verify(svm, self.bytes.clone(), attestation)
     }
 
-    fn assert_stranded_in_vault(&self, svm: &mut LiteSVM) {
+    fn assert_unverified_in_vault(&self, svm: &mut LiteSVM) {
         let dest = &self.dest;
         dest.assert_rejected(
             svm,
@@ -144,7 +144,7 @@ fn third_party_mint_cannot_be_verified_after_attester_rotation() {
 
     let rotated = SecretKey::parse(&[0x44; 32]).unwrap();
     plant_transmitter_state(&mut svm, 1, vec![attester_address(&rotated)]);
-    fx.assert_stranded_in_vault(&mut svm);
+    fx.assert_unverified_in_vault(&mut svm);
 
     plant_transmitter_state(&mut svm, 1, mint_time_attesters);
     fx.verify(&mut svm, fx.mint_time_attestation.clone())
@@ -158,7 +158,7 @@ fn third_party_mint_cannot_be_verified_after_threshold_increase() {
     let attesters: Vec<Pubkey> = two_attesters().iter().map(attester_address).collect();
 
     plant_transmitter_state(&mut svm, 2, attesters.clone());
-    fx.assert_stranded_in_vault(&mut svm);
+    fx.assert_unverified_in_vault(&mut svm);
 
     plant_transmitter_state(&mut svm, 1, attesters);
     fx.verify(&mut svm, fx.mint_time_attestation.clone())
@@ -176,7 +176,7 @@ fn third_party_mint_needs_a_truncated_attestation_after_threshold_decrease() {
         1,
         two_attesters().iter().map(attester_address).collect(),
     );
-    fx.assert_stranded_in_vault(&mut svm);
+    fx.assert_unverified_in_vault(&mut svm);
 
     fx.verify(&mut svm, fx.mint_time_attestation[..65].to_vec())
         .expect("the first signature alone satisfies the lowered threshold");

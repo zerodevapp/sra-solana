@@ -2,21 +2,12 @@
 //! fork: the Across SVM Spoke Pool and the CCTP v2 MessageTransmitter /
 //! TokenMessengerMinter.
 //!
-//! LiteSVM destination tests exercise every reject path against fabricated
-//! accounts, but those are built from the same layout assumptions the
-//! adapters themselves encode — for Across the `FillStatusAccount` layout /
-//! seeds / relay-hash preimage, for CCTP the `used_nonce` seeds, transmitter
-//! state layout, and message wire format. A drift in ANY of those passes the
-//! fabrication and bricks production. Here the REAL programs create the
-//! evidence accounts the adapters verify:
-//!
-//!   fill_relay / receive_message   (real program escrows into the route vault)
-//!     → verify_*_ + finalize_fill  (one native-v1 tx, inline addresses,
-//!                                   TransactionConfig resource limits)
-//!     → execute_actions            (happy path: committed 60/40 SplTransfer split)
-//!     → recover_funds              (recovery path: owner receives this fill's amount)
-//!     → settle again               (replay: rejected per evidence layer while
-//!                                   the route vault is funded by a second leg)
+//! LiteSVM uses verifying mocks and planted bridge accounts. This fork exercises
+//! the external programs' actual account layouts, seeds, and message formats.
+//! Across uses `fill_relay` then `verify_across_fill`; CCTP uses atomic
+//! `receive_cctp_mint` or direct `receive_message` followed by owner-signed
+//! `verify_cctp_mint`. Both paths then use `finalize_fill` and can execute or
+//! recover the resulting receipt.
 //!
 //! Every hop asserts EXACT balance conservation, with the amounts
 //! deliberately de-aliased: unrelated dust escrowed in the route vault must

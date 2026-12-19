@@ -90,7 +90,7 @@ pub fn fill_delegate_pda(
 }
 
 /// A crafted CCTP burn message with its threshold-1 attestation — the wire
-/// pair that feeds both the real `receive_message` and `verify_cctp_mint`.
+/// pair that feeds Circle directly, the adapter's atomic receive, or legacy verification.
 #[derive(Clone)]
 pub struct AttestedMessage {
     pub nonce: [u8; 32],

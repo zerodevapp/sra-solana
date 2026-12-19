@@ -1,28 +1,6 @@
-//! Destination mint verification.
-//!
-//! Records a `VerifiedFill` once this adapter has independently confirmed a
-//! CCTP v2 mint. The Across pattern does not transfer: CCTP's `used_nonce`
-//! PDA is seeded only by the Iris-assigned nonce and stores only `is_used`,
-//! so it commits to nothing about the message contents. Verification instead
-//! combines two independent proofs:
-//!
-//! 1. **Attestation re-verification binds the contents** — Circle's exact
-//!    signature check re-runs over `keccak256(message)` against the live
-//!    attester set read from the pinned MessageTransmitter state PDA, the
-//!    same trust root the transmitter used when it minted.
-//! 2. **Used-nonce existence proves the mint executed** — the pinned
-//!    `["used_nonce", nonce]` receipt must exist and be `is_used`; without
-//!    it, an attested-but-never-received message could record evidence
-//!    before any funds arrived.
-//!
-//! The (now attestation-bound) header and burn body are then cross-checked
-//! against the committed route. `destination_caller` is deliberately not
-//! checked — `receive_message` is permissionless by design, and verification
-//! must not depend on who submitted the mint.
-//!
-//! The resulting `VerifiedFill` is the trust boundary the handler reads
-//! (across the program boundary) to authorize fund movement; a vault-balance
-//! increase alone never proves a legitimate fill.
+//! Legacy verification for a mint Circle already received.
+//! Circle's used nonce proves receipt but records neither the executed message
+//! nor its fee. The route owner authorizes the message used to record the fill.
 
 use anchor_lang::prelude::*;
 use anchor_spl::associated_token::get_associated_token_address;
@@ -131,7 +109,6 @@ pub fn handler(
         CCTP_TOKEN_MESSENGER_MINTER_V2_ID,
         CctpAdapterError::InvalidRecipientProgram
     );
-    // `destination_caller` deliberately unchecked: receive is permissionless.
 
     // 5. Body checks vs the route. `mint_recipient == ATA(route, mint)` binds
     //    delivered funds to the route mint; fee bounds mirror CCTP's own.
