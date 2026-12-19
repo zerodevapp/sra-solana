@@ -145,6 +145,22 @@ pub struct FundsRecovered {
 }
 
 #[event]
+pub struct RouteTokenRecovered {
+    pub route: Pubkey,
+    pub owner: Pubkey,
+    pub source_token_account: Pubkey,
+    pub mint: Pubkey,
+    pub amount: u64,
+}
+
+#[event]
+pub struct RouteSolRecovered {
+    pub route: Pubkey,
+    pub owner: Pubkey,
+    pub amount: u64,
+}
+
+#[event]
 pub struct UnverifiedFillRecovered {
     pub route: Pubkey,
     pub owner: Pubkey,

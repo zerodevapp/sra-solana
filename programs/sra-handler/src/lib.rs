@@ -104,6 +104,14 @@ pub mod sra_handler {
         instructions::destination::recover_funds::handler(ctx)
     }
 
+    pub fn recover_route_token(ctx: Context<RecoverRouteToken>) -> Result<()> {
+        instructions::destination::recover_route_assets::recover_token_handler(ctx)
+    }
+
+    pub fn recover_route_sol(ctx: Context<RecoverRouteSol>) -> Result<()> {
+        instructions::destination::recover_route_assets::recover_sol_handler(ctx)
+    }
+
     pub fn recover_unverified_fill(
         ctx: Context<RecoverUnverifiedFill>,
         fill_id: [u8; 32],

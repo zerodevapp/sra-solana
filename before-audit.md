@@ -119,7 +119,7 @@ The authorization column is the single most important thing to verify against th
 | `set_address_book_entry` | Owner (signs); payer may differ | `root.owner == owner`; `target_token != [0;32]`. |
 | `initialize_sra` | Owner (signs); payer may differ | Immutable route policy and owner are committed to the SRA PDA; configured initiator must be nonzero; initial source vault is created. |
 | `manage_sra` | Owner (signs, `has_one`) | Replaces the initiator and toggles `active`; immutable routing fields and nonce are unchanged. |
-| `recover_source_vault` | Owner (signs, `has_one`) | Transfers the source vault balance to the owner's token account. |
+| `recover_source_vault` | Owner (signs, `has_one`) | Transfers a legacy SPL source vault balance to the owner's token account. |
 | `trigger` | Configured initiator (signs); fee payer may differ; owner need not sign | `active`; initiator equality; sufficient passive vault balance; stored route equality; executable allow-listed adapter; enabled address-book entry; paired-adapter data hash; recomputed fee; net-input slippage floor; checked per-SRA nonce increment. |
 
 ### 4.2 Destination (handler)
@@ -132,6 +132,8 @@ The authorization column is the single most important thing to verify against th
 | `execute_actions` | **Permissionless**, but executor must be in `allowed_executors` | `!paused`; receipt status `Finalized`; per-action account/ATA pinning; VerifiedCpi program loader-owned + executable + pinned; signed-quote verification. |
 | `retry_actions` | Owner (signs, `has_one`) | Receipt status `ActionsFailed`; identical execution path to `execute_actions`. |
 | `recover_funds` | Owner (signs, `has_one`) | Receipt status ∈ {`Finalized`, `ActionsFailed`}; transfers that receipt's amount from the execution vault to the owner ATA; status → `Recovered`. |
+| `recover_route_token` | Owner (signs, `has_one`) | Returns a route-PDA-controlled token balance of a mint other than the route's expected mint to the owner's ATA. Supports legacy SPL Token and Token-2022. |
+| `recover_route_sol` | Owner (signs, `has_one`) | Returns SOL above the route PDA's rent minimum. |
 | `recover_unverified_fill` | Owner (signs, `has_one`) | Transfers an explicit route-mint amount to an owner-controlled token account; initializes that fill ID's receipt as terminal `Recovered`. |
 
 ### 4.3 Fee administration (handler, shared)
@@ -152,7 +154,7 @@ All gated by the `FeeConfig` **admin** (single key, transferable via a two-step 
 | --- | --- | --- |
 | `execute_deposit_across` | Bound to the paired handler instruction | Mutual instruction attestation; Across timing floors; approve custody; CPI Across `deposit_now`. |
 | `execute_deposit_cctp` | Bound to the paired handler instruction | Mutual instruction attestation; native USDC on both chains and six target decimals; supported domain and finality; worst-case CCTP fee quote; CPI CCTP `deposit_for_burn`. |
-| `recover_stuck_custody` (both source adapters) | SRA owner (signs) | Refund that adapter's stranded custody ATA to the owner; this does not withdraw the source SRA vault. |
+| `recover_stuck_custody` (both source adapters) | SRA owner (signs) | Refund that adapter's stranded legacy SPL custody ATA to the owner; this does not withdraw the source SRA vault. |
 | `verify_across_fill` | **Permissionless** | Read Across fill status (must be `Filled`); reject ambiguous slow-fill amounts; re-derive relay hash; cross-check all routing fields and chain ID; mint `VerifiedFill` PDA. |
 | `verify_across_fill_after_close` | Route owner (signs) | After `fill_deadline`, require the canonical status PDA to be System-owned and empty; revalidate the relay and route before minting the ordinary `VerifiedFill`. |
 | `receive_cctp_mint` | Any signer for a zero-caller burn; the named caller otherwise | Invoke Circle, measure the route-vault credit, and create the nonce-keyed `VerifiedFill` in one instruction. |
@@ -308,6 +310,8 @@ Flagged proactively so they are not mistaken for findings. Some are deliberate S
 - **Shared execution vault per route.** Finalization, execution and recovery account for one receipt at a time. Reconcile any receipts left unbacked by a prior whole-vault recovery before accepting new fills on that route. Routes assume a single tenant (owner == route controller).
 - **Restricted Token-2022 output** may be frozen, clawed back, vetoed by a transfer hook, or non-transferable; routes must opt in explicitly to accept such mints.
   A base freeze authority requires opt-in even without extensions. Legacy SPL output policy is unchanged.
+- **Unsupported source and execution-authority assets.** Token-2022 balances in source vaults or adapter custody, SOL at a source config or adapter authority, and unrelated assets at a destination execution authority remain without an owner exit. The route builder must show the supported mint and token program before funding.
+- **Restricted Token-2022 route recoveries** use ordinary checked transfers. A mint's freeze, hook, non-transferable, or fee rules can limit or reduce the recovered amount.
 - **CPI depth.** Solana's ~4–5 level CPI stack is a hard ceiling; deep swap routes plus token-hook accounts can exhaust it.
 - **Closed fill-status fallback trust.** Across permits the recorded relayer to close a `FillStatusAccount` after its deadline. Once closed, current account state cannot prove the historical fill, so `verify_across_fill_after_close` deliberately substitutes the affected route owner's signature. The fallback is unavailable before the deadline or while any live/nonempty status account exists, remains bound to the canonical relay hash and route, accepts only relays whose slow-fill window was empty, and creates the ordinary non-closeable `VerifiedFill`. This trust downgrade is scoped to the owner's own route and cannot move funds directly or bypass `finalize_fill`. A System-owned, data-empty canonical status PDA can also be one that never existed; the owner can attest a fabricated relay and then use `finalize_fill` against available route-vault funds. This path therefore trusts the route owner with that liquidity.
 - **Route template-slot budget.** `create_route` rejects a route whose `VerifiedCpi` templates total more than `MAX_ROUTE_TEMPLATE_SLOTS` (42) slots. With 256 bytes of runtime data per action and every slot a distinct account, four actions at the budget measure 4,088 bytes and 56 addresses, within the native-v1 limits of 4,096 bytes and 64 inline addresses; larger runtime data on a route at the budget can still exceed them. The four maximum-size `VerifiedCpi` envelope (6,926 bytes, 142 addresses) is rejected at route creation. Supported source and destination shapes remain within both limits without Address Lookup Tables.

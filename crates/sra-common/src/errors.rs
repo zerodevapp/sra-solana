@@ -188,4 +188,7 @@ pub enum SraError {
 
     #[msg("Verified-CPI callee changed scratch token-account control")]
     ScratchControlChanged,
+
+    #[msg("The route's expected mint requires fill-scoped recovery")]
+    ProtectedExpectedMint,
 }
