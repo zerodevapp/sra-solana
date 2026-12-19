@@ -32,6 +32,7 @@ struct Dest {
     owner: Keypair,
     mint: Pubkey,
     route: Pubkey,
+    route_config_hash: [u8; 32],
 }
 
 /// A funded payer/owner, a 6-decimal mint, and the sample route bound to that
@@ -40,12 +41,14 @@ fn setup_route(svm: &mut litesvm::LiteSVM) -> Dest {
     let payer = funded_keypair(svm, 100 * SOL);
     let owner = funded_keypair(svm, SOL);
     let mint = create_mint(svm, &payer, &payer.pubkey(), 6);
-    let route = create_sample_route(svm, &payer, &owner, mint, [0x29; 32]);
+    let (route, route_config_hash) =
+        create_sample_route_with_hash(svm, &payer, &owner, mint, [0x29; 32]);
     Dest {
         payer,
         owner,
         mint,
         route,
+        route_config_hash,
     }
 }
 
@@ -299,6 +302,73 @@ fn permissionless_verification_requires_an_exclusivity_window() {
             .is_none());
         assert_eq!(fetch_token_balance(&svm, &route_vault), OUTPUT_AMOUNT);
     }
+}
+
+#[test]
+fn owner_verifies_zero_window_fill_without_exclusive_relayer() {
+    let mut svm = setup_svm();
+    let dest = setup_route(&mut svm);
+    let mut relay_data = sample_relay_data(dest.route, dest.mint, SOURCE_CHAIN_ID, OUTPUT_AMOUNT);
+    relay_data.exclusive_relayer = Pubkey::default();
+    relay_data.exclusivity_deadline = 0;
+    let relay_hash = relay_hash_for(&relay_data);
+    let route_vault = derive_ata(&dest.route, &dest.mint);
+    deliver_to_route_vault(&mut svm, &dest, route_vault, relay_hash, OUTPUT_AMOUNT);
+    set_time(&mut svm, i64::from(FILL_DEADLINE) - 1);
+
+    let verified_fill = derive_verified_fill_pda(&relay_hash).0;
+    send_ix(
+        &mut svm,
+        verify_across_fill_ix(
+            &dest.owner.pubkey(),
+            &dest.route,
+            relay_hash,
+            relay_data.clone(),
+        ),
+        &dest.owner,
+        &[],
+    )
+    .expect("route owner may attest an ambiguous fill");
+
+    let verified = fetch_verified_fill(&svm, &verified_fill);
+    assert_eq!(verified.route, dest.route);
+    assert_eq!(verified.fill_id, relay_hash);
+    assert_eq!(verified.amount, OUTPUT_AMOUNT);
+    assert_eq!(fetch_token_balance(&svm, &route_vault), OUTPUT_AMOUNT);
+
+    send_ix(
+        &mut svm,
+        finalize_fill_ix(
+            &dest.payer.pubkey(),
+            &dest.route,
+            dest.route_config_hash,
+            &verified_fill,
+            relay_hash,
+            &dest.mint,
+        ),
+        &dest.payer,
+        &[],
+    )
+    .expect("owner-attested fill can finalize");
+
+    let execution_vault = derive_ata(&derive_execution_authority_pda(&dest.route).0, &dest.mint);
+    assert_eq!(fetch_token_balance(&svm, &route_vault), 0);
+    assert_eq!(fetch_token_balance(&svm, &execution_vault), OUTPUT_AMOUNT);
+    let receipt = fetch_fill_receipt(&svm, &derive_fill_receipt_pda(&dest.route, &relay_hash).0);
+    assert_eq!(receipt.amount, OUTPUT_AMOUNT);
+    assert_eq!(
+        receipt.execution_status,
+        sra_common::types::ExecutionStatus::Finalized
+    );
+
+    send_ix(
+        &mut svm,
+        verify_across_fill_ix(&dest.owner.pubkey(), &dest.route, relay_hash, relay_data),
+        &dest.owner,
+        &[],
+    )
+    .expect_err("the verified fill cannot be replayed");
+    assert_eq!(fetch_token_balance(&svm, &execution_vault), OUTPUT_AMOUNT);
 }
 
 #[test]

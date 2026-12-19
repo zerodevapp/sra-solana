@@ -1,3 +1,14 @@
+//! Owner-attested Across fill verification after the canonical status PDA is closed.
+//!
+//! Across permits the recorded relayer to close a `FillStatusAccount` once its
+//! fill deadline has passed, which permanently breaks `verify_across_fill` for a
+//! fill that was delivered but never verified. This fallback substitutes the
+//! affected route owner's signature for the destroyed on-chain proof: it accepts
+//! only the canonical, now System-owned, data-empty status PDA after the
+//! deadline, revalidates the relay hash and route binding like the live
+//! path, and creates the ordinary `VerifiedFill`, so `finalize_fill` and all
+//! replay protection remain unchanged.
+
 use anchor_lang::prelude::*;
 use sra_common::{
     constants::ACROSS_SPOKE_POOL_ID, seeds::SEED_VERIFIED_FILL, types::SolanaSraRoute,
@@ -15,7 +26,9 @@ pub struct VerifyAcrossFillAfterClose<'info> {
     #[account(mut)]
     pub payer: Signer<'info>,
     pub owner: Signer<'info>,
-    /// CHECK: Canonical Across status PDA, pinned by seeds; the route owner authorizes the fallback.
+    /// CHECK: Canonical Across fill-status PDA. The handler requires the closed
+    /// representation: System-owned and data-empty. Lamports are ignored so a
+    /// dust transfer cannot disable recovery.
     #[account(
         seeds = [FILL_STATUS_SEED, relay_hash.as_ref()],
         bump,
@@ -43,6 +56,15 @@ pub fn handler(
     relay_hash: [u8; 32],
     relay_data: RelayData,
 ) -> Result<()> {
+    require_keys_eq!(
+        *ctx.accounts.fill_status.owner,
+        anchor_lang::system_program::ID,
+        AcrossAdapterError::FillStatusNotClosed
+    );
+    require!(
+        ctx.accounts.fill_status.data_is_empty(),
+        AcrossAdapterError::FillStatusNotClosed
+    );
     require!(
         Clock::get()?.unix_timestamp > i64::from(relay_data.fill_deadline),
         AcrossAdapterError::FillDeadlineNotPassed

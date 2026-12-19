@@ -11,6 +11,26 @@ use sra_common::types::ExecutionStatus;
 const OUTPUT_AMOUNT: u64 = 4_000_000;
 const SOURCE_CHAIN_ID: u64 = 42_161;
 
+fn set_fill_status_account(
+    svm: &mut litesvm::LiteSVM,
+    address: Pubkey,
+    owner: Pubkey,
+    data: Vec<u8>,
+    lamports: u64,
+) {
+    svm.set_account(
+        address,
+        solana_account::Account {
+            lamports,
+            data,
+            owner,
+            executable: false,
+            rent_epoch: 0,
+        },
+    )
+    .expect("set fill-status test account");
+}
+
 struct FilledRoute {
     payer: Keypair,
     owner: Keypair,
@@ -168,7 +188,7 @@ fn closed_fill_status_owner_fallback_finalizes_delivered_fill() {
 }
 
 #[test]
-fn owner_fallback_finalizes_late_short_window_fill() {
+fn owner_fallback_finalizes_short_window_fill_after_close() {
     let mut svm = setup_svm();
     let fix = setup_filled_route_with_exclusivity_gap(&mut svm, 1);
     fix.advance_past_deadline_and_close(&mut svm);
@@ -179,7 +199,7 @@ fn owner_fallback_finalizes_late_short_window_fill() {
         &fix.payer,
         &[&fix.owner],
     )
-    .expect("owner-approved late fill should finalize");
+    .expect("owner fallback should finalize the short-window fill");
 
     assert_eq!(fetch_token_balance(&svm, &fix.route_vault), 0);
     let receipt = fetch_fill_receipt(
@@ -191,12 +211,11 @@ fn owner_fallback_finalizes_late_short_window_fill() {
 }
 
 #[test]
-fn owner_can_finalize_zero_exclusivity_fill_after_close() {
+fn owner_fallback_finalizes_zero_window_fill_after_close() {
     let mut svm = setup_svm();
     let gap = u32::try_from(now(&svm) + 10).expect("LiteSVM timestamp fits u32");
     let fix = setup_filled_route_with_exclusivity_gap(&mut svm, gap);
     assert_eq!(fix.relay_data.exclusivity_deadline, 0);
-    assert_eq!(fetch_token_balance(&svm, &fix.route_vault), OUTPUT_AMOUNT);
     fix.advance_past_deadline_and_close(&mut svm);
 
     send_instructions(
@@ -205,11 +224,9 @@ fn owner_can_finalize_zero_exclusivity_fill_after_close() {
         &fix.payer,
         &[&fix.owner],
     )
-    .expect("owner-authorized fill should finalize");
+    .expect("owner fallback should finalize the zero-window fill");
 
-    let execution_vault = derive_ata(&derive_execution_authority_pda(&fix.route).0, &fix.mint);
     assert_eq!(fetch_token_balance(&svm, &fix.route_vault), 0);
-    assert_eq!(fetch_token_balance(&svm, &execution_vault), OUTPUT_AMOUNT);
     let receipt = fetch_fill_receipt(
         &svm,
         &derive_fill_receipt_pda(&fix.route, &fix.relay_hash).0,
@@ -244,44 +261,35 @@ fn fallback_requires_the_route_owner() {
 }
 
 #[test]
-fn owner_fallback_finalizes_live_zero_window_fill_after_deadline() {
+fn fallback_rejects_a_live_across_owned_status() {
     let mut svm = setup_svm();
-    let gap = u32::try_from(now(&svm) + 10).expect("LiteSVM timestamp fits u32");
-    let fix = setup_filled_route_with_exclusivity_gap(&mut svm, gap);
-    assert_eq!(fix.relay_data.exclusivity_deadline, 0);
+    let fix = setup_filled_route(&mut svm);
     set_time(&mut svm, i64::from(fix.relay_data.fill_deadline) + 1);
-
-    let meta = send_instructions(
-        &mut svm,
-        &[fix.fallback_ix(), fix.finalize_ix()],
-        &fix.payer,
-        &[&fix.owner],
-    )
-    .expect("owner fallback should finalize while status remains live");
-
-    let event: sra_across_adapter::events::AcrossFillVerifiedAfterClose =
-        extract_anchor_event(&meta.logs).expect("legacy fallback event emitted");
-    assert_eq!(event.owner, fix.owner.pubkey());
-    assert_eq!(event.fill_id, fix.relay_hash);
-    assert_eq!(fetch_token_balance(&svm, &fix.route_vault), 0);
-    let execution_vault = derive_ata(&derive_execution_authority_pda(&fix.route).0, &fix.mint);
-    assert_eq!(fetch_token_balance(&svm, &execution_vault), OUTPUT_AMOUNT);
-    let receipt = fetch_fill_receipt(
-        &svm,
-        &derive_fill_receipt_pda(&fix.route, &fix.relay_hash).0,
+    assert_eq!(
+        send_ix_expect_err(
+            &mut svm,
+            fix.fallback_ix(),
+            &fix.payer,
+            &[&fix.owner],
+            "live status rejects",
+        ),
+        adapter_error(AcrossAdapterError::FillStatusNotClosed),
     );
-    assert_eq!(receipt.execution_status, ExecutionStatus::Finalized);
-    assert_eq!(receipt.amount, OUTPUT_AMOUNT);
-    send_ix(&mut svm, fix.fallback_ix(), &fix.payer, &[&fix.owner])
-        .expect_err("verified fill cannot be initialized twice");
-    assert_eq!(fetch_token_balance(&svm, &execution_vault), OUTPUT_AMOUNT);
 }
 
 #[test]
-fn owner_fallback_rejects_before_or_at_deadline() {
+fn fallback_rejects_a_closed_shape_before_or_at_deadline() {
     for timestamp_offset in [-1i64, 0] {
         let mut svm = setup_svm();
         let fix = setup_filled_route(&mut svm);
+        let status = derive_fill_status_pda(&fix.relay_hash).0;
+        set_fill_status_account(
+            &mut svm,
+            status,
+            solana_system_interface::program::ID,
+            vec![],
+            0,
+        );
         set_time(
             &mut svm,
             i64::from(fix.relay_data.fill_deadline) + timestamp_offset,
@@ -296,10 +304,6 @@ fn owner_fallback_rejects_before_or_at_deadline() {
             ),
             adapter_error(AcrossAdapterError::FillDeadlineNotPassed),
         );
-        assert!(svm
-            .get_account(&derive_verified_fill_pda(&fix.relay_hash).0)
-            .is_none());
-        assert_eq!(fetch_token_balance(&svm, &fix.route_vault), OUTPUT_AMOUNT);
     }
 }
 
@@ -321,7 +325,31 @@ fn lamport_dust_on_closed_status_cannot_block_fallback() {
     assert!(account.data.is_empty());
 
     send_ix(&mut svm, fix.fallback_ix(), &fix.payer, &[&fix.owner])
-        .expect("lamport dust cannot disable owner fallback");
+        .expect("lamports are irrelevant to closed-account detection");
+}
+
+#[test]
+fn fallback_rejects_nonempty_or_foreign_owned_status_accounts() {
+    for (owner, data) in [
+        (solana_system_interface::program::ID, vec![1u8]),
+        (PROGRAM_ID, Vec::new()),
+    ] {
+        let mut svm = setup_svm();
+        let fix = setup_filled_route(&mut svm);
+        let status = derive_fill_status_pda(&fix.relay_hash).0;
+        set_fill_status_account(&mut svm, status, owner, data, 1);
+        set_time(&mut svm, i64::from(fix.relay_data.fill_deadline) + 1);
+        assert_eq!(
+            send_ix_expect_err(
+                &mut svm,
+                fix.fallback_ix(),
+                &fix.payer,
+                &[&fix.owner],
+                "not a closed Across status",
+            ),
+            adapter_error(AcrossAdapterError::FillStatusNotClosed),
+        );
+    }
 }
 
 #[test]

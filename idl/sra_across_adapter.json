@@ -759,6 +759,10 @@
         },
         {
           "name": "fill_status",
+          "docs": [
+            "representation: System-owned and data-empty. Lamports are ignored so a",
+            "dust transfer cannot disable recovery."
+          ],
           "pda": {
             "seeds": [
               {
