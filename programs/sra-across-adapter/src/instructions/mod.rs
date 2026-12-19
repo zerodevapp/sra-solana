@@ -2,7 +2,6 @@ pub mod execute_deposit;
 pub mod recover_custody;
 pub mod verify_fill;
 pub mod verify_fill_after_close;
-pub mod verify_fill_by_owner;
 
 pub use execute_deposit::ExecuteDepositAcross;
 pub(crate) use execute_deposit::__client_accounts_execute_deposit_across;

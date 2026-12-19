@@ -40,18 +40,6 @@ pub struct AcrossFillVerifiedAfterClose {
 }
 
 #[event]
-pub struct AcrossFillVerifiedByOwner {
-    pub verified_fill: Pubkey,
-    pub route: Pubkey,
-    pub owner: Pubkey,
-    pub mint: Pubkey,
-    pub fill_id: [u8; 32],
-    pub amount: u64,
-    pub expected_amount: u64,
-    pub source_chain_id: u64,
-}
-
-#[event]
 pub struct CustodyRecovered {
     pub sra_config: Pubkey,
     pub mint: Pubkey,

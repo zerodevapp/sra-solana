@@ -192,7 +192,6 @@ Destination-side handler:
 - [x] `execute_actions` / `recover_funds` / `retry_actions`
 - [x] Across adapter `verify_across_fill`
 - [x] Across adapter `verify_across_fill_after_close`
-- [x] Across adapter `verify_across_fill_by_owner`
 - [x] CCTP v2 adapter `verify_cctp_mint`
 
 Shared:
@@ -222,8 +221,7 @@ yarn lint:fix    # rewrite
 - The handler and CCTP adapter are deployed to Solana mainnet for controlled canary testing. The Across adapter ID is configured but not deployed. These identities may rotate before an audited production launch.
 - The TS test harness is intentionally thin — Rust LiteSVM tests are the source of truth for behavioural coverage today.
 - The SRA owner can withdraw source-vault funds through `recover_source_vault`; adapter `recover_stuck_custody` applies after funds reach adapter custody.
-- Permissionless Across verification requires an exclusive relayer and a nonzero exclusivity deadline. Verification must occur by that deadline unless exclusivity lasts through the fill deadline. Origin integrations should choose a window that outlasts the expected verification delay.
-- For a zero or expired window, the route owner can sign `verify_across_fill_by_owner` while the status is `Filled`. After the status closes, the owner can sign `verify_across_fill_after_close` once the fill deadline has passed. The status does not record the executed amount, so both owner paths trust the owner with the route vault's available liquidity. The closed-status path also cannot distinguish a closed account from one that never existed.
+- Permissionless Across verification needs an exclusive relayer and a nonzero exclusivity deadline. Verify by that deadline unless exclusivity lasts through `fill_deadline`; origin integrations should allow for the expected verification delay. After `fill_deadline`, the route owner can use `verify_across_fill_after_close` for a zero or expired window whether the status account is live, closed, or absent. The legacy instruction and event names remain for compatibility. This owner-attested path cannot prove the fill or its executed amount, so the route owner must be trusted with the route vault's available liquidity.
 - The deployed mainnet programs are unaudited and retain an upgrade authority. **Do not** treat this deployment as production-ready.
 - **Launch checklist — burn upgrade authority.** The programs are designed to be immutable in production, but that cannot be enforced from inside the repo: it is a manual deploy-time step. After the verifiable build is deployed and verified on-chain, finalize each program with `solana program set-upgrade-authority <PROGRAM_ID> --final` and confirm the authority reads `none` before routing value through it.
 

@@ -37,7 +37,7 @@ use crate::AcrossAdapterError;
 /// (`["fills", relay_hash]`).
 pub(crate) const FILL_STATUS_SEED: &[u8] = b"fills";
 
-/// Callers establish fill status and amount authority before constructing the record.
+/// Callers prove the fill and amount or require the route owner's signature.
 pub(crate) fn relay_and_route_bound_fill(
     route: &Account<SolanaSraRoute>,
     relay_hash: [u8; 32],
