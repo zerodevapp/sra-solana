@@ -116,6 +116,60 @@ fn execute_actions_single_spl_transfer_succeeds() {
 }
 
 #[test]
+fn reassigned_recipient_ata_soft_fails_until_owner_restored() {
+    let mut svm = setup_svm();
+    let recipient = funded_keypair(&mut svm, SOL);
+    let attacker = funded_keypair(&mut svm, SOL);
+    let s = stage(&mut svm, vec![spl(recipient.pubkey(), 10_000)], AMOUNT);
+    let recipient_ata = create_ata(&mut svm, &s.payer, &recipient.pubkey(), &s.mint);
+    common::custody::set_legacy_token_owner(
+        &mut svm,
+        &s.payer,
+        &recipient,
+        &recipient_ata,
+        &attacker.pubkey(),
+    );
+    assert_token_account(&svm, &recipient_ata, s.mint, attacker.pubkey(), 0);
+
+    let execute = execute_actions_ix(
+        &s.payer.pubkey(),
+        &s.route,
+        FILL_ID,
+        &s.mint,
+        &[recipient_ata],
+    );
+    send_ix(&mut svm, execute, &s.payer, &[]).expect("unusable recipient soft fails");
+    assert_eq!(
+        status(&svm, &s.fill_receipt),
+        ExecutionStatus::ActionsFailed
+    );
+    assert_eq!(fetch_token_balance(&svm, &s.execution_vault), AMOUNT);
+    assert_token_account(&svm, &recipient_ata, s.mint, attacker.pubkey(), 0);
+
+    common::custody::set_legacy_token_owner(
+        &mut svm,
+        &s.payer,
+        &attacker,
+        &recipient_ata,
+        &recipient.pubkey(),
+    );
+    let retry = retry_actions_ix(
+        &s.owner.pubkey(),
+        &s.route,
+        FILL_ID,
+        &s.mint,
+        &[recipient_ata],
+    );
+    send_ix(&mut svm, retry, &s.payer, &[&s.owner]).expect("owner retry succeeds");
+    assert_eq!(
+        status(&svm, &s.fill_receipt),
+        ExecutionStatus::ActionsSucceeded
+    );
+    assert_eq!(fetch_token_balance(&svm, &s.execution_vault), 0);
+    assert_token_account(&svm, &recipient_ata, s.mint, recipient.pubkey(), AMOUNT);
+}
+
+#[test]
 fn execute_actions_limits_spending_to_fill_receipt_amount() {
     let mut svm = setup_svm();
     let recipient = Pubkey::new_unique();

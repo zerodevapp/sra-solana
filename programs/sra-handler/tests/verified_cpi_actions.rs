@@ -484,6 +484,75 @@ fn verified_cpi_swap_succeeds() {
 }
 
 #[test]
+fn reassigned_output_ata_soft_fails_until_owner_restored() {
+    let mut svm = setup_svm();
+    let quoter = Keypair::new();
+    let s = staged_single(&mut svm, &quoter);
+    let attacker = funded_keypair(&mut svm, SOL);
+    common::custody::set_legacy_token_owner(
+        &mut svm,
+        &s.payer,
+        &s.owner,
+        &s.destination,
+        &attacker.pubkey(),
+    );
+    assert_token_account(&svm, &s.destination, s.output_mint, attacker.pubkey(), 0);
+
+    let out_amount = 3_000_000;
+    let min_out = 2_900_000;
+    let expiry = now(&svm) + 3_600;
+    let quote = ed25519_quote_ix(&quoter, &s.quote_message(VAULT, min_out, expiry));
+    let execute = execute_actions_ix_full(
+        &s.payer.pubkey(),
+        &s.route,
+        FILL_ID,
+        vec![runtime(swap_data(VAULT, out_amount), min_out, expiry)],
+        &s.input_mint,
+        s.verified_metas(s.destination),
+    );
+    send_instructions(&mut svm, &[quote, execute], &s.payer, &[])
+        .expect("unusable output soft fails");
+    assert_eq!(
+        status(&svm, &s.fill_receipt),
+        ExecutionStatus::ActionsFailed
+    );
+    assert_eq!(fetch_token_balance(&svm, &s.execution_vault), VAULT);
+    assert_eq!(fetch_token_balance(&svm, &s.scratch), 0);
+    assert_token_account(&svm, &s.destination, s.output_mint, attacker.pubkey(), 0);
+
+    common::custody::set_legacy_token_owner(
+        &mut svm,
+        &s.payer,
+        &attacker,
+        &s.destination,
+        &s.owner.pubkey(),
+    );
+    let quote = ed25519_quote_ix(&quoter, &s.quote_message(VAULT, min_out, expiry));
+    let retry = retry_actions_ix_full(
+        &s.owner.pubkey(),
+        &s.route,
+        FILL_ID,
+        vec![runtime(swap_data(VAULT, out_amount), min_out, expiry)],
+        &s.input_mint,
+        s.verified_metas(s.destination),
+    );
+    send_instructions(&mut svm, &[quote, retry], &s.payer, &[&s.owner])
+        .expect("owner retry succeeds");
+    assert_eq!(
+        status(&svm, &s.fill_receipt),
+        ExecutionStatus::ActionsSucceeded
+    );
+    assert_eq!(fetch_token_balance(&svm, &s.execution_vault), 0);
+    assert_token_account(
+        &svm,
+        &s.destination,
+        s.output_mint,
+        s.owner.pubkey(),
+        out_amount,
+    );
+}
+
+#[test]
 fn verified_cpi_rejects_scratch_control_mutations() {
     for mutation in [
         mock_swap::ScratchMutation::Owner,
