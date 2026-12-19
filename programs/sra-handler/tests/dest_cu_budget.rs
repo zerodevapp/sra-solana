@@ -436,7 +436,7 @@ fn cctp_2ix_flow_under_budget(attester_count: usize, label: &str) {
     let consumed = send_instructions_with_config(
         &mut svm,
         &[
-            verify_cctp_mint_ix(&payer.pubkey(), &route, nonce, message, attestation),
+            verify_cctp_mint_ix(&owner.pubkey(), &route, nonce, message, attestation),
             finalize_fill_ix(
                 &payer.pubkey(),
                 &route,
@@ -447,7 +447,7 @@ fn cctp_2ix_flow_under_budget(attester_count: usize, label: &str) {
             ),
         ],
         &payer,
-        &[],
+        &[&owner],
         v1_config_with_compute_limit(MEASUREMENT_CU_LIMIT),
     )
     .expect("CCTP destination 2-IX flow must execute")

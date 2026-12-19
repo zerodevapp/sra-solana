@@ -2,6 +2,7 @@
 #![allow(clippy::too_many_arguments)]
 
 pub mod cctp;
+pub mod custody;
 pub mod dest_e2e;
 pub mod passive;
 pub mod surfpool;
@@ -245,6 +246,19 @@ pub fn setup_svm() -> LiteSVM {
     });
     svm.add_program(mock_swap::ID, mock_swap_so.as_slice())
         .unwrap();
+
+    let mock_transmitter_so_path = deploy_artifact_path("mock_cctp_transmitter.so");
+    let mock_transmitter_so = fs::read(&mock_transmitter_so_path).unwrap_or_else(|err| {
+        panic!(
+            "failed to read program binary at {}: {err}. Run `anchor build` first.",
+            mock_transmitter_so_path.display()
+        )
+    });
+    svm.add_program(
+        CCTP_MESSAGE_TRANSMITTER_V2_ID,
+        mock_transmitter_so.as_slice(),
+    )
+    .unwrap();
     svm
 }
 

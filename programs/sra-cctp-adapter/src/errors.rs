@@ -51,4 +51,10 @@ pub enum CctpAdapterError {
 
     #[msg("Destination token must be native USDC with six decimals on the target chain")]
     InvalidDestinationUsdc,
+
+    #[msg("CCTP receive did not increase the route vault balance")]
+    NothingMinted,
+
+    #[msg("Only the route owner may verify a previously received CCTP mint")]
+    RouteOwnerRequired,
 }

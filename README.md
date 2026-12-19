@@ -25,13 +25,19 @@ Three core on-chain programs plus a shared crate, plus test-only mocks:
 | ------------------------ | ------------------------------------------------------------------------------------------------------ |
 | `sra-handler`            | Bridge- and target-agnostic. Source: passive-vault policy validation, fee collection, adapter custody handoff, and routing-event emission. Destination: fill finalization, action execution, recovery. Also hosts fee administration. |
 | `sra-across-adapter`     | Across-specific. Source: builds the canonical EVM ABI message + CPIs into Across `deposit_now`. Destination: reads `FillStatusAccount` and produces a `VerifiedFill`. |
-| `sra-cctp-adapter`       | CCTP v2-specific. Source: validates the CCTP quote/domain/finality contract and burns canonical USDC through `deposit_for_burn`. Destination: re-verifies Circle's attestation and the executed-mint receipt, then produces a `VerifiedFill`. |
+| `sra-cctp-adapter`       | CCTP v2-specific. Source: validates the CCTP quote/domain/finality contract and burns canonical USDC through `deposit_for_burn`. Destination: receives through Circle and records the actual credit atomically, or lets the route owner verify a mint received directly. |
 | `sra-common`             | Shared types, trigger/adapter wire contracts, PDA seeds, constants, errors, and the manual ABI encoder. `declare_id!` matches `sra-handler`'s ID so handler-owned `#[account]` types deserialize correctly across programs. |
 | `mock-cctp`              | Test-only CCTP v2 stand-in used by the LiteSVM source tests. |
 | `mock-spoke-pool`        | Test-only minimal Across SVM SpokePool mock used by the LiteSVM/Surfpool tests. |
 | `mock-swap`              | Test-only swap target used to exercise the destination verified-CPI engine. |
 
-A source-side deposit is a 2-IX transaction: handler `trigger` followed by either `execute_deposit_across` or `execute_deposit_cctp`. The configured initiator authorizes `trigger`; the owner does not sign. `trigger` spends tokens already held in the SRA vault, and the paired instructions bind each other through the Instructions sysvar so neither can execute in isolation. The destination-side fill follows the same two-instruction pattern (`verify_across_fill` or `verify_cctp_mint`, then `finalize_fill`), after which `execute_actions` runs the route's committed actions. `verify_cctp_mint` runs after CCTP `receive_message` has minted USDC into the route vault.
+A source-side deposit is a 2-IX transaction: handler `trigger` followed by either `execute_deposit_across` or `execute_deposit_cctp`. The configured initiator authorizes `trigger`; the owner does not sign. `trigger` spends tokens already held in the SRA vault, and the paired instructions bind each other through the Instructions sysvar so neither can execute in isolation. At the destination, `receive_cctp_mint` calls Circle and records the route vault's actual credit atomically; `finalize_fill` then creates the receipt, after which `execute_actions` runs the route's committed actions. A CCTP message received directly through Circle can use the legacy `verify_cctp_mint` path, which requires the route owner to sign before `finalize_fill`.
+
+For a zero-caller CCTP burn, any relayer can use `receive_cctp_mint` to mint and record atomically. Someone can also receive it directly through Circle first; then the route owner must use `verify_cctp_mint` with the executed message or `recover_unverified_fill` if its attestation no longer verifies. The used-nonce account does not record the executed fee or message.
+
+An origin integration may instead bind `destinationCaller` to the route owner’s Solana address. The owner then signs as the Circle caller for `receive_cctp_mint`, and can receive directly through Circle if the adapter rejects the burn. This gives up permissionless receipt for that burn.
+
+The owner can also use `recover_unverified_fill` for a route-mint balance from an unsupported CCTP origin, an unverifiable Across fill, or a direct transfer. Supply the actual CCTP nonce or Across relay hash when one exists; use a distinct unused ID for a transfer without a fill. The instruction creates a terminal receipt for that ID, so later evidence for the same fill cannot spend a subsequent deposit. It supports the route's committed legacy token mint; unrelated mints and SOL are outside this exit.
 
 Repository-constructed application and test transactions use native transaction v1 with inline account addresses and explicit `TransactionConfig` compute-unit and loaded-account-data limits. Every supported source and destination shape fits within 4,096 serialized bytes and 64 inline addresses without Address Lookup Tables. `create_route` caps a route's `VerifiedCpi` templates at 42 slots in total, so four actions at the cap with 256 bytes of runtime data each measure 4,088 bytes and 56 addresses; the maximum four-`VerifiedCpi` envelope (6,926 bytes, 142 addresses) is rejected at route creation. Stock Anchor/Solana loader deployment remains the sole repository-controlled legacy transaction exception.
 
@@ -129,6 +135,8 @@ cargo test -p sra-handler --test passive_across
 
 # CCTP destination verification
 cargo test -p sra-handler --test verify_cctp_mint
+cargo test -p sra-handler --test receive_cctp_mint
+cargo test -p sra-handler --test unverified_fill_recovery
 ```
 
 These exercise instruction handlers against an in-process LiteSVM runtime. Repository-constructed application transactions use native v1; dependency-owned `litesvm-token` fixture APIs and `LiteSVM::airdrop` still use internal legacy setup transactions. No validator required, but the program build must run first because the suite loads `target/deploy/*.so` artifacts directly.
@@ -222,6 +230,7 @@ yarn lint:fix    # rewrite
 - The TS test harness is intentionally thin — Rust LiteSVM tests are the source of truth for behavioural coverage today.
 - The SRA owner can withdraw source-vault funds through `recover_source_vault`; adapter `recover_stuck_custody` applies after funds reach adapter custody.
 - Across fills should be verified before `exclusivity_deadline`; later verification requires exclusivity through `fill_deadline`. After a fill-status account closes, the owner-signed fallback cannot distinguish a closed account from one that never existed, so the route owner must be trusted with the route vault's available liquidity.
+- Bind a CCTP destination caller only to an account whose signer can remain available, such as the route owner. The owner exit returns funds already minted into the route vault; it cannot mint a burn whose caller can no longer sign.
 - The deployed mainnet programs are unaudited and retain an upgrade authority. **Do not** treat this deployment as production-ready.
 - **Launch checklist — burn upgrade authority.** The programs are designed to be immutable in production, but that cannot be enforced from inside the repo: it is a manual deploy-time step. After the verifiable build is deployed and verified on-chain, finalize each program with `solana program set-upgrade-authority <PROGRAM_ID> --final` and confirm the authority reads `none` before routing value through it.
 

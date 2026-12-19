@@ -1,13 +1,6 @@
-//! CCTP destination mint verification (`verify_cctp_mint`).
-//!
-//! The adapter records a `VerifiedFill` only after two independent proofs:
-//! Circle's attestation re-verifies over `keccak256(message)` against the
-//! live attester set (binding the caller-supplied bytes), and the pinned
-//! `["used_nonce", nonce]` receipt proves `receive_message` executed. The
-//! bound header/body fields are then cross-checked against the committed
-//! route. No mock program backs any of this — verification only reads
-//! accounts, so tests plant the transmitter-owned state via `set_account`
-//! and sign attestations with a dev secp256k1 key.
+//! Legacy CCTP verification after Circle has consumed a nonce.
+//! This suite plants Circle-owned state to isolate attestation and nonce checks;
+//! the atomic receive suite tests Circle CPI through verifying mocks.
 
 mod common;
 
@@ -78,8 +71,8 @@ impl Dest {
         let attestation = sign_attestation(&bytes, &[&self.attester]);
         send_ix(
             svm,
-            verify_cctp_mint_ix(&self.payer.pubkey(), &self.route, NONCE, bytes, attestation),
-            &self.payer,
+            verify_cctp_mint_ix(&self.owner.pubkey(), &self.route, NONCE, bytes, attestation),
+            &self.owner,
             &[],
         )
     }
@@ -168,8 +161,8 @@ fn verify_cctp_mint_emits_cctp_mint_verified() {
     let attestation = sign_attestation(&bytes, &[&dest.attester]);
     let meta = send_ix_with_meta(
         &mut svm,
-        verify_cctp_mint_ix(&dest.payer.pubkey(), &dest.route, NONCE, bytes, attestation),
-        &dest.payer,
+        verify_cctp_mint_ix(&dest.owner.pubkey(), &dest.route, NONCE, bytes, attestation),
+        &dest.owner,
         &[],
     )
     .expect("verify_cctp_mint should succeed");
@@ -205,8 +198,8 @@ fn verify_cctp_mint_two_of_two_threshold_accepted() {
     let attestation = sign_attestation(&bytes, &keys);
     send_ix(
         &mut svm,
-        verify_cctp_mint_ix(&dest.payer.pubkey(), &dest.route, NONCE, bytes, attestation),
-        &dest.payer,
+        verify_cctp_mint_ix(&dest.owner.pubkey(), &dest.route, NONCE, bytes, attestation),
+        &dest.owner,
         &[],
     )
     .expect("2-of-2 attestation should verify");
@@ -236,13 +229,13 @@ fn verify_cctp_mint_fabricated_message_with_used_nonce_rejected() {
         send_ix_expect_err(
             &mut svm,
             verify_cctp_mint_ix(
-                &dest.payer.pubkey(),
+                &dest.owner.pubkey(),
                 &dest.route,
                 NONCE,
                 fabricated.encode(),
                 attestation,
             ),
-            &dest.payer,
+            &dest.owner,
             &[],
             "fabricated message must reject",
         ),
@@ -267,8 +260,8 @@ fn verify_cctp_mint_wrong_signer_rejected() {
     assert_eq!(
         send_ix_expect_err(
             &mut svm,
-            verify_cctp_mint_ix(&dest.payer.pubkey(), &dest.route, NONCE, bytes, attestation),
-            &dest.payer,
+            verify_cctp_mint_ix(&dest.owner.pubkey(), &dest.route, NONCE, bytes, attestation),
+            &dest.owner,
             &[],
             "non-enabled signer must reject",
         ),
@@ -407,13 +400,13 @@ fn verify_cctp_mint_amount_bound_by_attestation() {
         send_ix_expect_err(
             &mut svm,
             verify_cctp_mint_ix(
-                &dest.payer.pubkey(),
+                &dest.owner.pubkey(),
                 &dest.route,
                 NONCE,
                 tampered.encode(),
                 attestation,
             ),
-            &dest.payer,
+            &dest.owner,
             &[],
             "stale attestation over mutated amount must reject",
         ),
@@ -475,7 +468,7 @@ fn verify_cctp_mint_wrong_transmitter_account_rejected() {
 
     let bytes = dest.canonical().encode();
     let attestation = sign_attestation(&bytes, &[&dest.attester]);
-    let mut ix = verify_cctp_mint_ix(&dest.payer.pubkey(), &dest.route, NONCE, bytes, attestation);
+    let mut ix = verify_cctp_mint_ix(&dest.owner.pubkey(), &dest.route, NONCE, bytes, attestation);
     let slot = ix
         .accounts
         .iter()
@@ -487,7 +480,7 @@ fn verify_cctp_mint_wrong_transmitter_account_rejected() {
         send_ix_expect_err(
             &mut svm,
             ix,
-            &dest.payer,
+            &dest.owner,
             &[],
             "non-PDA transmitter account must reject",
         ),
@@ -532,8 +525,8 @@ fn verify_cctp_mint_zero_threshold_state_rejected() {
     assert_eq!(
         send_ix_expect_err(
             &mut svm,
-            verify_cctp_mint_ix(&dest.payer.pubkey(), &dest.route, NONCE, bytes, vec![]),
-            &dest.payer,
+            verify_cctp_mint_ix(&dest.owner.pubkey(), &dest.route, NONCE, bytes, vec![]),
+            &dest.owner,
             &[],
             "zero-threshold state must reject",
         ),
