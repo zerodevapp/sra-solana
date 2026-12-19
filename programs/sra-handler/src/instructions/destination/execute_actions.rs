@@ -238,7 +238,9 @@ pub(crate) fn run_committed_actions<'info>(
                     info.key() == expected && info.is_writable && !info.is_signer,
                     SraError::ActionAccountMismatch
                 );
-                if source_frozen || !token_account_usable(info, &token_program, &expected_mint) {
+                if source_frozen
+                    || !token_account_usable(info, &token_program, &expected_mint, recipient)
+                {
                     any_action_would_fail = true;
                 } else {
                     plan.push(Planned::Spl {
@@ -356,7 +358,8 @@ pub(crate) fn run_committed_actions<'info>(
                     &expected_mint,
                     &scratch_auth,
                 );
-                let dest_ok = token_account_usable(dest_info, &output_token_program, output_mint);
+                let dest_ok =
+                    token_account_usable(dest_info, &output_token_program, output_mint, &owner);
                 if source_frozen || !scratch_ok || !dest_ok {
                     any_action_would_fail = true;
                 } else {
