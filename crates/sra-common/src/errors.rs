@@ -191,7 +191,4 @@ pub enum SraError {
 
     #[msg("The route's expected mint requires fill-scoped recovery")]
     ProtectedExpectedMint,
-
-    #[msg("Recovery account does not belong to the selected route authority")]
-    InvalidRecoveryAccount,
 }

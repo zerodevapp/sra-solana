@@ -147,61 +147,6 @@ fn across_recover_stuck_custody_returns_funds_to_owner() {
     );
 }
 
-#[test]
-fn token_2022_custody_is_recoverable_for_both_adapters() {
-    for adapter in [CCTP_ADAPTER_PROGRAM_ID, ADAPTER_PROGRAM_ID] {
-        let mut svm = setup_svm();
-        let fx = if adapter == CCTP_ADAPTER_PROGRAM_ID {
-            PassiveFixture::new(&mut svm)
-        } else {
-            PassiveFixture::new_across_with_adapter_policy(&mut svm, 50, vec![ADAPTER_PROGRAM_ID])
-        };
-        let mint = create_mint_2022(&mut svm, &fx.payer, &fx.payer.pubkey(), 6);
-        let custody = create_ata_2022(&mut svm, &fx.payer, &fx.accounts.adapter_authority, &mint);
-        let owner_ata = create_ata_2022(&mut svm, &fx.payer, &fx.owner.pubkey(), &mint);
-        mint_to_2022(
-            &mut svm,
-            &fx.payer,
-            &fx.payer,
-            &mint,
-            &custody,
-            STRANDED_AMOUNT,
-        );
-
-        let mut ix = recover_stuck_custody_ix(
-            &adapter,
-            &fx.payer.pubkey(),
-            &fx.owner.pubkey(),
-            &fx.sra_config,
-            &fx.accounts.adapter_authority,
-            &mint,
-            &custody,
-            &owner_ata,
-        );
-        ix.accounts[7].pubkey = TOKEN_2022_PROGRAM_ID;
-        let config_before = svm.get_account(&fx.sra_config).unwrap();
-        send_ix(&mut svm, ix.clone(), &fx.payer, &[&fx.owner]).expect("Token-2022 recovery");
-
-        assert_eq!(fetch_token_balance(&svm, &custody), 0);
-        assert_eq!(fetch_token_balance(&svm, &owner_ata), STRANDED_AMOUNT);
-        assert_eq!(svm.get_account(&fx.sra_config).unwrap(), config_before);
-        let error = send_ix(&mut svm, ix, &fx.payer, &[&fx.owner])
-            .expect_err("repeated custody recovery must reject")
-            .err
-            .clone();
-        let expected: u32 = if adapter == CCTP_ADAPTER_PROGRAM_ID {
-            sra_cctp_adapter::CctpAdapterError::NothingToRecover.into()
-        } else {
-            sra_across_adapter::AcrossAdapterError::NothingToRecover.into()
-        };
-        assert_eq!(
-            error,
-            TransactionError::InstructionError(0, InstructionError::Custom(expected))
-        );
-        assert_eq!(fetch_token_balance(&svm, &owner_ata), STRANDED_AMOUNT);
-    }
-}
-
 /// Empty custody rejects with the Across crate's own NothingToRecover code.
 #[test]
 fn across_recover_stuck_custody_nothing_to_recover_rejected() {

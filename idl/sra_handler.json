@@ -1487,44 +1487,9 @@
         {
           "name": "route",
           "writable": true
-        },
-        {
-          "name": "execution_authority",
-          "writable": true,
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  101,
-                  120,
-                  101,
-                  99,
-                  117,
-                  116,
-                  105,
-                  111,
-                  110
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "route"
-              }
-            ]
-          }
-        },
-        {
-          "name": "system_program",
-          "address": "11111111111111111111111111111111"
         }
       ],
-      "args": [
-        {
-          "name": "from_execution_authority",
-          "type": "bool"
-        }
-      ]
+      "args": []
     },
     {
       "name": "recover_route_token",
@@ -1548,31 +1513,6 @@
         },
         {
           "name": "route"
-        },
-        {
-          "name": "execution_authority",
-          "pda": {
-            "seeds": [
-              {
-                "kind": "const",
-                "value": [
-                  101,
-                  120,
-                  101,
-                  99,
-                  117,
-                  116,
-                  105,
-                  111,
-                  110
-                ]
-              },
-              {
-                "kind": "account",
-                "path": "route"
-              }
-            ]
-          }
         },
         {
           "name": "mint"
@@ -1642,39 +1582,6 @@
           "name": "token_program"
         }
       ],
-      "args": [
-        {
-          "name": "from_execution_authority",
-          "type": "bool"
-        }
-      ]
-    },
-    {
-      "name": "recover_source_sol",
-      "discriminator": [
-        125,
-        242,
-        17,
-        143,
-        96,
-        251,
-        237,
-        252
-      ],
-      "accounts": [
-        {
-          "name": "owner",
-          "writable": true,
-          "signer": true,
-          "relations": [
-            "sra_config"
-          ]
-        },
-        {
-          "name": "sra_config",
-          "writable": true
-        }
-      ],
       "args": []
     },
     {
@@ -1713,8 +1620,41 @@
                 "path": "sra_config"
               },
               {
-                "kind": "account",
-                "path": "token_program"
+                "kind": "const",
+                "value": [
+                  6,
+                  221,
+                  246,
+                  225,
+                  215,
+                  101,
+                  161,
+                  147,
+                  217,
+                  203,
+                  225,
+                  70,
+                  206,
+                  235,
+                  121,
+                  172,
+                  28,
+                  180,
+                  133,
+                  237,
+                  95,
+                  91,
+                  55,
+                  145,
+                  58,
+                  140,
+                  245,
+                  133,
+                  126,
+                  255,
+                  0,
+                  169
+                ]
               },
               {
                 "kind": "account",
@@ -1770,8 +1710,41 @@
                 "path": "owner"
               },
               {
-                "kind": "account",
-                "path": "token_program"
+                "kind": "const",
+                "value": [
+                  6,
+                  221,
+                  246,
+                  225,
+                  215,
+                  101,
+                  161,
+                  147,
+                  217,
+                  203,
+                  225,
+                  70,
+                  206,
+                  235,
+                  121,
+                  172,
+                  28,
+                  180,
+                  133,
+                  237,
+                  95,
+                  91,
+                  55,
+                  145,
+                  58,
+                  140,
+                  245,
+                  133,
+                  126,
+                  255,
+                  0,
+                  169
+                ]
               },
               {
                 "kind": "account",
@@ -1818,7 +1791,8 @@
           }
         },
         {
-          "name": "token_program"
+          "name": "token_program",
+          "address": "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
         }
       ],
       "args": []
@@ -3529,19 +3503,6 @@
       ]
     },
     {
-      "name": "SourceSolRecovered",
-      "discriminator": [
-        161,
-        221,
-        204,
-        134,
-        162,
-        58,
-        195,
-        174
-      ]
-    },
-    {
       "name": "SourceVaultRecovered",
       "discriminator": [
         227,
@@ -4608,10 +4569,6 @@
           {
             "name": "amount",
             "type": "u64"
-          },
-          {
-            "name": "from_execution_authority",
-            "type": "bool"
           }
         ]
       }
@@ -4640,10 +4597,6 @@
           {
             "name": "amount",
             "type": "u64"
-          },
-          {
-            "name": "from_execution_authority",
-            "type": "bool"
           }
         ]
       }
@@ -4877,26 +4830,6 @@
             "type": {
               "vec": "pubkey"
             }
-          }
-        ]
-      }
-    },
-    {
-      "name": "SourceSolRecovered",
-      "type": {
-        "kind": "struct",
-        "fields": [
-          {
-            "name": "sra_config",
-            "type": "pubkey"
-          },
-          {
-            "name": "owner",
-            "type": "pubkey"
-          },
-          {
-            "name": "amount",
-            "type": "u64"
           }
         ]
       }

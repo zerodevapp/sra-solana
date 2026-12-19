@@ -40,10 +40,6 @@ pub mod sra_handler {
         instructions::source::recover_source_vault::handler(ctx)
     }
 
-    pub fn recover_source_sol(ctx: Context<RecoverSourceSol>) -> Result<()> {
-        instructions::source::recover_source_sol::handler(ctx)
-    }
-
     pub fn initialize_address_book_root(ctx: Context<InitializeAddressBookRoot>) -> Result<()> {
         instructions::source::address_book::initialize_root_handler(ctx)
     }
@@ -108,24 +104,12 @@ pub mod sra_handler {
         instructions::destination::recover_funds::handler(ctx)
     }
 
-    pub fn recover_route_token(
-        ctx: Context<RecoverRouteToken>,
-        from_execution_authority: bool,
-    ) -> Result<()> {
-        instructions::destination::recover_route_assets::recover_token_handler(
-            ctx,
-            from_execution_authority,
-        )
+    pub fn recover_route_token(ctx: Context<RecoverRouteToken>) -> Result<()> {
+        instructions::destination::recover_route_assets::recover_token_handler(ctx)
     }
 
-    pub fn recover_route_sol(
-        ctx: Context<RecoverRouteSol>,
-        from_execution_authority: bool,
-    ) -> Result<()> {
-        instructions::destination::recover_route_assets::recover_sol_handler(
-            ctx,
-            from_execution_authority,
-        )
+    pub fn recover_route_sol(ctx: Context<RecoverRouteSol>) -> Result<()> {
+        instructions::destination::recover_route_assets::recover_sol_handler(ctx)
     }
 
     pub fn recover_unverified_fill(

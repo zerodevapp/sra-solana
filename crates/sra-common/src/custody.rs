@@ -8,13 +8,15 @@
 /// fields). The caller passes its own empty-custody error, keeping deployed
 /// error codes intact.
 ///
+/// Legacy SPL Token only: the stamped accounts use `anchor_spl::token::Token`,
+/// so Token-2022 custody balances are not recoverable through this path.
 // `crate::events::CustodyRecovered` resolves at the call site by design.
 #[allow(clippy::crate_in_macro_def)]
 #[macro_export]
 macro_rules! adapter_custody_recovery {
     ($nothing_to_recover:expr) => {
         use anchor_lang::prelude::*;
-        use anchor_spl::token_interface::{transfer_checked, Mint, TokenAccount, TokenInterface, TransferChecked};
+        use anchor_spl::token::{transfer_checked, Mint, Token, TokenAccount, TransferChecked};
 
         /// Owner-gated recovery: drains a stranded `adapter_custody` refund back to the
         /// owner's ATA, signed by the `adapter_authority` PDA (adapter-only).
@@ -34,23 +36,20 @@ macro_rules! adapter_custody_recovery {
                         bump,
                     )]
             pub adapter_authority: UncheckedAccount<'info>,
-            #[account(owner = token_program.key())]
-            pub mint: InterfaceAccount<'info, Mint>,
+            pub mint: Box<Account<'info, Mint>>,
             #[account(
                         mut,
                         associated_token::mint = mint,
                         associated_token::authority = adapter_authority,
-                        associated_token::token_program = token_program,
                     )]
-            pub adapter_custody: InterfaceAccount<'info, TokenAccount>,
+            pub adapter_custody: Box<Account<'info, TokenAccount>>,
             #[account(
                         mut,
                         associated_token::mint = mint,
                         associated_token::authority = owner,
-                        associated_token::token_program = token_program,
                     )]
-            pub owner_token_account: InterfaceAccount<'info, TokenAccount>,
-            pub token_program: Interface<'info, TokenInterface>,
+            pub owner_token_account: Box<Account<'info, TokenAccount>>,
+            pub token_program: Program<'info, Token>,
         }
 
         pub fn handler(ctx: Context<RecoverStuckCustody>) -> Result<()> {

@@ -192,14 +192,13 @@ Source-side handler:
 - [x] Across adapter `recover_stuck_custody`
 - [x] CCTP v2 adapter `recover_stuck_custody`
 - [x] Owner recovery from the source SRA vault
-- [x] Owner recovery of source-config SOL and legacy or Token-2022 custody balances
 
 Destination-side handler:
 
 - [x] `create_route` / `manage_route`
 - [x] `finalize_fill`
 - [x] `execute_actions` / `recover_funds` / `retry_actions`
-- [x] Owner recovery of route-controlled tokens and SOL
+- [x] Owner recovery of unrelated-mint route tokens and excess SOL from the route PDA
 - [x] Across adapter `verify_across_fill`
 - [x] Across adapter `verify_across_fill_after_close`
 - [x] CCTP v2 adapter `verify_cctp_mint`
@@ -230,8 +229,8 @@ yarn lint:fix    # rewrite
 
 - The handler and CCTP adapter are deployed to Solana mainnet for controlled canary testing. The Across adapter ID is configured but not deployed. These identities may rotate before an audited production launch.
 - The TS test harness is intentionally thin — Rust LiteSVM tests are the source of truth for behavioural coverage today.
-- The SRA owner can withdraw legacy or Token-2022 source-vault balances through `recover_source_vault`, adapter custody balances through each adapter's `recover_stuck_custody`, and excess SOL from the source config through `recover_source_sol`.
-- A route owner can withdraw route-controlled balances of a mint other than the route's expected mint through `recover_route_token`, and excess SOL through `recover_route_sol`. The expected mint uses `recover_unverified_fill` before finalization or `recover_funds` after finalization so its fill ID is retired. Confirm the route's expected mint and legacy token program before funding; unsupported deposits require owner recovery and do not execute route actions. Token-2022 mint restrictions can still prevent a transfer.
+- Source-vault and adapter-custody recovery use the legacy token program. Token-2022 balances there and SOL at a source config or adapter-authority PDA have no withdrawal path.
+- A route owner can withdraw an unrelated mint held by the route PDA through `recover_route_token`, and excess SOL from the route PDA through `recover_route_sol`. The expected mint uses `recover_unverified_fill` before finalization or `recover_funds` after finalization so its fill ID is retired. Confirm the route's expected mint and legacy token program before funding; unsupported deposits require owner recovery and do not execute route actions. Token-2022 mint restrictions can still prevent a transfer. Unrelated assets sent to the execution-authority PDA have no withdrawal path.
 - Incoming Across deposits to a Solana route require `exclusiveRelayer` to name the destination Solana relayer's full 32-byte public key and an exclusivity window that remains open until `verify_across_fill` runs. Later verification requires exclusivity through `fill_deadline`. Without that window, even an exact fast fill cannot pass the current permissionless verifier because Across's status does not record the executed amount.
 - The EVM `sra-stx` Across adapter currently encodes `exclusiveRelayer` as a 20-byte `address`, so it cannot name an arbitrary Solana relayer. EVM-to-Solana Across deposits through that adapter are unsupported until its parameter encoding is updated. The route owner can use `recover_unverified_fill` to return unverified route-mint funds without executing the route's actions.
 - After an Across fill-status account closes, `verify_across_fill_after_close` cannot distinguish a closed account from one that never existed, so its owner-signed fallback trusts the route owner with the route vault's available liquidity.
