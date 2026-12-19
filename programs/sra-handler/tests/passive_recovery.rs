@@ -154,3 +154,37 @@ fn owner_recovers_additional_mint_without_address_book_entry() {
     assert_eq!(fetch_mint_supply(&svm, &mint), 2_000_000);
     assert_eq!(passive_snapshot(&svm, &fx, None), before);
 }
+
+#[test]
+fn owner_recovers_token_2022_source_balance() {
+    let mut svm = setup_svm();
+    let fx = PassiveFixture::new(&mut svm);
+    let mint = create_mint_2022(&mut svm, &fx.payer, &fx.payer.pubkey(), 6);
+    let vault = create_ata_2022(&mut svm, &fx.payer, &fx.sra_config, &mint);
+    let owner_ata = create_ata_2022(&mut svm, &fx.payer, &fx.owner.pubkey(), &mint);
+    mint_to_2022(&mut svm, &fx.payer, &fx.payer, &mint, &vault, 700_000);
+    let config_before = svm.get_account(&fx.sra_config).unwrap();
+
+    let mut ix = recover_source_vault_ix(&fx);
+    ix.accounts[2].pubkey = mint;
+    ix.accounts[3].pubkey = vault;
+    ix.accounts[4].pubkey = owner_ata;
+    ix.accounts[5].pubkey = TOKEN_2022_PROGRAM_ID;
+    let mut wrong_program = ix.clone();
+    wrong_program.accounts[5].pubkey = anchor_spl::token::ID;
+    send_ix(&mut svm, wrong_program, &fx.payer, &[&fx.owner])
+        .expect_err("mismatched token program must reject");
+    assert_eq!(fetch_token_balance(&svm, &vault), 700_000);
+    assert_eq!(fetch_token_balance(&svm, &owner_ata), 0);
+    send_ix(&mut svm, ix.clone(), &fx.payer, &[&fx.owner]).expect("Token-2022 source recovery");
+
+    assert_eq!(fetch_token_balance(&svm, &vault), 0);
+    assert_eq!(fetch_token_balance(&svm, &owner_ata), 700_000);
+    assert_eq!(svm.get_account(&fx.sra_config).unwrap(), config_before);
+    let error = send_ix(&mut svm, ix, &fx.payer, &[&fx.owner])
+        .expect_err("repeated recovery must reject")
+        .err
+        .clone();
+    assert_sra_error(error, 0, SraError::NothingToRecover);
+    assert_eq!(fetch_token_balance(&svm, &owner_ata), 700_000);
+}

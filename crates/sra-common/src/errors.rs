@@ -188,4 +188,10 @@ pub enum SraError {
 
     #[msg("Verified-CPI callee changed scratch token-account control")]
     ScratchControlChanged,
+
+    #[msg("The execution vault requires receipt-scoped recovery")]
+    ProtectedExecutionVault,
+
+    #[msg("Recovery account does not belong to the selected route authority")]
+    InvalidRecoveryAccount,
 }

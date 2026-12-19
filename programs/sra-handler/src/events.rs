@@ -33,6 +33,13 @@ pub struct SourceVaultRecovered {
 }
 
 #[event]
+pub struct SourceSolRecovered {
+    pub sra_config: Pubkey,
+    pub owner: Pubkey,
+    pub amount: u64,
+}
+
+#[event]
 pub struct AddressBookRootInitialized {
     pub address_book_root: Pubkey,
     pub owner: Pubkey,
@@ -142,6 +149,24 @@ pub struct FundsRecovered {
     pub fill_id: [u8; 32],
     /// The recovered receipt's finalized amount.
     pub amount: u64,
+}
+
+#[event]
+pub struct RouteTokenRecovered {
+    pub route: Pubkey,
+    pub owner: Pubkey,
+    pub source_token_account: Pubkey,
+    pub mint: Pubkey,
+    pub amount: u64,
+    pub from_execution_authority: bool,
+}
+
+#[event]
+pub struct RouteSolRecovered {
+    pub route: Pubkey,
+    pub owner: Pubkey,
+    pub amount: u64,
+    pub from_execution_authority: bool,
 }
 
 /// Emitted by `execute_actions` when every committed action applied and the

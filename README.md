@@ -184,12 +184,14 @@ Source-side handler:
 - [x] Across adapter `recover_stuck_custody`
 - [x] CCTP v2 adapter `recover_stuck_custody`
 - [x] Owner recovery from the source SRA vault
+- [x] Owner recovery of source-config SOL and legacy or Token-2022 custody balances
 
 Destination-side handler:
 
 - [x] `create_route` / `manage_route`
 - [x] `finalize_fill`
 - [x] `execute_actions` / `recover_funds` / `retry_actions`
+- [x] Owner recovery of route-controlled tokens and SOL
 - [x] Across adapter `verify_across_fill`
 - [x] Across adapter `verify_across_fill_after_close`
 - [x] CCTP v2 adapter `verify_cctp_mint`
@@ -220,7 +222,8 @@ yarn lint:fix    # rewrite
 
 - The handler and CCTP adapter are deployed to Solana mainnet for controlled canary testing. The Across adapter ID is configured but not deployed. These identities may rotate before an audited production launch.
 - The TS test harness is intentionally thin — Rust LiteSVM tests are the source of truth for behavioural coverage today.
-- The SRA owner can withdraw source-vault funds through `recover_source_vault`; adapter `recover_stuck_custody` applies after funds reach adapter custody.
+- The SRA owner can withdraw legacy or Token-2022 source-vault balances through `recover_source_vault`, adapter custody balances through each adapter's `recover_stuck_custody`, and excess SOL from the source config through `recover_source_sol`.
+- A route owner can withdraw route-controlled token balances of either token program through `recover_route_token` and excess SOL through `recover_route_sol`. The canonical execution vault for the route's expected mint remains receipt-scoped and cannot use this direct token recovery. Reconcile pending fills before recovering the expected mint from the route vault, because that withdrawal can leave a verified fill unfunded. Confirm the route's expected mint and legacy token program before funding; unsupported deposits require owner recovery and do not execute route actions. Token-2022 mint restrictions can still prevent a transfer.
 - Across fills should be verified before `exclusivity_deadline`; later verification requires exclusivity through `fill_deadline`. After a fill-status account closes, the owner-signed fallback cannot distinguish a closed account from one that never existed, so the route owner must be trusted with the route vault's available liquidity.
 - The deployed mainnet programs are unaudited and retain an upgrade authority. **Do not** treat this deployment as production-ready.
 - **Launch checklist — burn upgrade authority.** The programs are designed to be immutable in production, but that cannot be enforced from inside the repo: it is a manual deploy-time step. After the verifiable build is deployed and verified on-chain, finalize each program with `solana program set-upgrade-authority <PROGRAM_ID> --final` and confirm the authority reads `none` before routing value through it.
