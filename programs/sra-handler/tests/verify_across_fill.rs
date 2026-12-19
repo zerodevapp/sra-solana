@@ -271,7 +271,6 @@ fn slow_fill_cannot_consume_unrelated_route_liquidity() {
 fn permissionless_verification_requires_an_exclusivity_window() {
     for (exclusive_relayer, exclusivity_deadline) in [
         (Pubkey::default(), 0),
-        (Pubkey::default(), 1_899_900_000),
         (Pubkey::new_from_array([0x22; 32]), 0),
     ] {
         let mut svm = setup_svm();
@@ -300,6 +299,30 @@ fn permissionless_verification_requires_an_exclusivity_window() {
             .is_none());
         assert_eq!(fetch_token_balance(&svm, &route_vault), OUTPUT_AMOUNT);
     }
+}
+
+#[test]
+fn destination_verification_uses_deadline_not_exclusive_relayer() {
+    let mut svm = setup_svm();
+    let dest = setup_route(&mut svm);
+    let mut relay_data = sample_relay_data(dest.route, dest.mint, SOURCE_CHAIN_ID, OUTPUT_AMOUNT);
+    relay_data.exclusive_relayer = Pubkey::default();
+    let relay_hash = relay_hash_for(&relay_data);
+    let route_vault = derive_ata(&dest.route, &dest.mint);
+    deliver_to_route_vault(&mut svm, &dest, route_vault, relay_hash, OUTPUT_AMOUNT);
+    set_time(&mut svm, i64::from(relay_data.exclusivity_deadline));
+
+    send_ix(
+        &mut svm,
+        verify_across_fill_ix(&dest.payer.pubkey(), &dest.route, relay_hash, relay_data),
+        &dest.payer,
+        &[],
+    )
+    .expect("a live slow-fill prohibition authenticates the declared amount");
+
+    let verified = fetch_verified_fill(&svm, &derive_verified_fill_pda(&relay_hash).0);
+    assert_eq!(verified.amount, OUTPUT_AMOUNT);
+    assert_eq!(fetch_token_balance(&svm, &route_vault), OUTPUT_AMOUNT);
 }
 
 #[test]

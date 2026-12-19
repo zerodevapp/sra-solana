@@ -9,10 +9,9 @@
 //! 2. Re-deriving the relay hash over the caller-supplied `relay_data` must
 //!    reproduce that same `relay_hash` — the cryptographic binding of the data
 //!    to the Across-verified fill. Any mutated field yields a different hash.
-//! 3. The original output amount is accepted only with an exclusive relayer,
-//!    before slow fills become possible or when exclusivity lasts through the
-//!    fill deadline. The prompt path relies on the monotonic Solana clock
-//!    Across also reads.
+//! 3. The original output amount is accepted only before slow fills become
+//!    possible or when exclusivity lasts through the fill deadline. The prompt
+//!    path relies on the monotonic Solana clock Across also reads.
 //! 4. The verified routing fields are cross-checked against the committed route.
 //!
 //! The resulting `VerifiedFill` is the trust boundary the handler reads (across
@@ -134,8 +133,7 @@ pub fn handler(
     );
 
     require!(
-        relay_data.exclusive_relayer != Pubkey::default()
-            && relay_data.exclusivity_deadline != 0
+        relay_data.exclusivity_deadline != 0
             && (Clock::get()?.unix_timestamp <= i64::from(relay_data.exclusivity_deadline)
                 || relay_data.exclusivity_deadline >= relay_data.fill_deadline),
         AcrossAdapterError::ExecutedAmountUnavailable
