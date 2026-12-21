@@ -9,4 +9,5 @@ test-ledger
 .worktrees/
 docs/
 deploy/keys/*.json
+keys/*.json
 .env

@@ -24,6 +24,7 @@ use sra_common::{
     errors::SraError,
     types::{ExecutionStatus, ManageRouteParams},
 };
+use std::str::FromStr;
 
 const AMOUNT: u64 = 4_000_000;
 /// Matches `sample_create_route_params` — the source chain the sample route is
@@ -244,6 +245,35 @@ fn finalize_fill_emits_fill_finalized() {
     assert_eq!(event.expected_amount, AMOUNT);
     assert_eq!(event.execution_status, ExecutionStatus::Finalized);
     assert_eq!(event.finalized_at, svm.get_sysvar::<Clock>().unix_timestamp);
+}
+
+#[test]
+fn finalized_receipt_remains_observable_when_transaction_logs_are_truncated() {
+    let mut svm = setup_svm();
+    let f = setup_finalizable_fill(&mut svm);
+    let memo_program = Pubkey::from_str("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr").unwrap();
+    let mut instructions = (0..31)
+        .map(|_| solana_instruction::Instruction {
+            program_id: memo_program,
+            accounts: vec![],
+            data: vec![b'm'; 96],
+        })
+        .collect::<Vec<_>>();
+    instructions.push(f.finalize_ix());
+
+    let meta = send_instructions(&mut svm, &instructions, &f.payer, &[])
+        .expect("finalization succeeds after log-heavy instructions");
+
+    assert!(meta.logs.iter().any(|line| line.contains("Log truncated")));
+    assert!(extract_anchor_event::<sra_handler::events::FillFinalized>(&meta.logs).is_none());
+    assert_eq!(fetch_token_balance(&svm, &f.route_vault), 0);
+    assert_eq!(fetch_token_balance(&svm, &f.execution_vault), AMOUNT);
+    assert_eq!(
+        fetch_fill_receipt(&svm, &f.receipt_pda()).execution_status,
+        ExecutionStatus::Finalized
+    );
+    f.finalize(&mut svm)
+        .expect_err("a truncated event does not permit replay");
 }
 
 // --------------------------------------------------------------------------

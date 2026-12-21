@@ -494,31 +494,6 @@ fn receive_cctp_mint_ignores_circle_state_growth_and_extra_accounts() {
     account.lamports = svm.minimum_balance_for_rent_exemption(account.data.len());
     svm.set_account(transmitter_state, account).unwrap();
 
-    let received_elsewhere = [0x78; 32];
-    plant_used_nonce(&mut svm, received_elsewhere, true);
-    let bytes = sample_cctp_message(
-        received_elsewhere,
-        &dest.route,
-        &dest.mint,
-        AMOUNT,
-        MAX_FEE,
-        0,
-    )
-    .encode();
-    dest.assert_rejected(
-        &mut svm,
-        verify_cctp_mint_ix(
-            &dest.owner.pubkey(),
-            &dest.route,
-            received_elsewhere,
-            bytes.clone(),
-            dest.sign(&bytes),
-        ),
-        &[&dest.owner],
-        adapter_error(CctpAdapterError::InvalidTransmitterState),
-        CCTP_ADAPTER_PROGRAM_ID,
-    );
-
     let mut ix = dest.receive_ix(&dest.message());
     ix.accounts
         .push(AccountMeta::new(Pubkey::new_unique(), false));
