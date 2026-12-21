@@ -1,21 +1,45 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
-import { web3 } from "@anchor-lang/core";
 
 const root = process.cwd();
-const handlerProgram = keypairAddress("keys/sra_handler-keypair.json");
-const cctpProgram = keypairAddress("keys/sra_cctp_adapter-keypair.json");
+const handlerProgram = idlAddress("idl/sra_handler.json");
+const cctpProgram = idlAddress("idl/sra_cctp_adapter.json");
 const acrossProgram = idlAddress("idl/sra_across_adapter.json");
+
+test("present program keypairs are untracked and ignored", () => {
+  const tracked = execFileSync(
+    "git",
+    ["ls-files", "-z", "--", "keys", "deploy/keys"],
+    {
+      cwd: root,
+    }
+  )
+    .toString()
+    .split("\0")
+    .filter(
+      (file) =>
+        file.endsWith("-keypair.json") && existsSync(path.join(root, file))
+    );
+  assert.deepEqual(tracked, []);
+
+  for (const file of [
+    "keys/sra_handler-keypair.json",
+    "keys/sra_cctp_adapter-keypair.json",
+  ]) {
+    assert.equal(
+      execFileSync("git", ["check-ignore", "--no-index", file], { cwd: root })
+        .toString()
+        .trim(),
+      file
+    );
+  }
+});
 
 function read(relativePath: string): string {
   return readFileSync(path.join(root, relativePath), "utf8");
-}
-
-function keypairAddress(relativePath: string): string {
-  const secret = Uint8Array.from(JSON.parse(read(relativePath)) as number[]);
-  return web3.Keypair.fromSecretKey(secret).publicKey.toBase58();
 }
 
 function idlAddress(relativePath: string): string {
@@ -51,8 +75,6 @@ function authorityTargets(relativePath: string): Set<string> {
 }
 
 test("deployment identities match program declarations and IDLs", () => {
-  assert.equal(idlAddress("idl/sra_handler.json"), handlerProgram);
-  assert.equal(idlAddress("idl/sra_cctp_adapter.json"), cctpProgram);
   assert.match(
     read("programs/sra-handler/src/lib.rs"),
     new RegExp(`declare_id!\\("${handlerProgram}"\\)`)

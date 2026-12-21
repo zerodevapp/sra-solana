@@ -121,6 +121,35 @@ fn verify_cctp_mint_happy_path() {
 }
 
 #[test]
+fn verify_cctp_mint_accepts_appended_circle_account_fields() {
+    let mut svm = setup_svm();
+    let dest = setup(&mut svm);
+    plant_used_nonce(&mut svm, NONCE, true);
+
+    for address in [
+        derive_transmitter_state_pda(),
+        derive_used_nonce_pda(&NONCE),
+    ] {
+        let mut account = svm.get_account(&address).unwrap();
+        account.data.extend_from_slice(&[0xAB, 0xCD]);
+        account.lamports = svm.minimum_balance_for_rent_exemption(account.data.len());
+        svm.set_account(address, account).unwrap();
+    }
+
+    dest.verify(&mut svm, &dest.canonical())
+        .expect("Circle account extensions preserve verification");
+
+    let verified_fill = fetch_cctp_verified_fill(&svm, &derive_cctp_verified_fill_pda(&NONCE).0);
+    assert_eq!(verified_fill.amount, AMOUNT);
+    assert_eq!(verified_fill.expected_amount, AMOUNT - MAX_FEE);
+    assert_eq!(verified_fill.route, dest.route);
+    assert_eq!(
+        fetch_token_balance(&svm, &derive_ata(&dest.route, &dest.mint)),
+        0
+    );
+}
+
+#[test]
 fn verify_cctp_mint_fee_executed_reduces_delivered_amount() {
     let mut svm = setup_svm();
     let dest = setup(&mut svm);

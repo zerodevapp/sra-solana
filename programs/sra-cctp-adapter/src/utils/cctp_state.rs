@@ -1,14 +1,3 @@
-//! Exact-layout deserialization of the CCTP v2 transmitter-owned accounts the
-//! destination flow reads.
-//!
-//! Both accounts are pinned by PDA + owner in `verify_cctp_mint` and read as
-//! raw bytes (never CPI'd), so this mirrors the `fill_status.rs` discipline:
-//! validate the 8-byte Anchor discriminator, Borsh-decode the body, and
-//! reject trailing bytes. Exactness is safe — Circle reallocs the transmitter
-//! account to exact size on every attester enable/disable, and the layout was
-//! verified against the live mainnet account (225 bytes, consumed exactly;
-//! read 2026-07-28).
-
 use anchor_lang::prelude::*;
 
 use crate::CctpAdapterError;
@@ -44,7 +33,7 @@ pub struct UsedNonce {
     pub is_used: bool,
 }
 
-fn deserialize_exact<T: AnchorDeserialize>(
+fn deserialize_prefix<T: AnchorDeserialize>(
     data: &[u8],
     discriminator: &[u8; 8],
     err: CctpAdapterError,
@@ -54,9 +43,6 @@ fn deserialize_exact<T: AnchorDeserialize>(
     }
     let mut body = &data[8..];
     let parsed = T::deserialize(&mut body).map_err(|_| error!(err))?;
-    if !body.is_empty() {
-        return Err(error!(err));
-    }
     Ok(parsed)
 }
 
@@ -64,7 +50,7 @@ fn deserialize_exact<T: AnchorDeserialize>(
 /// internally consistent: a zero threshold would verify an empty attestation,
 /// and a threshold above the attester count is unsatisfiable.
 pub fn deserialize_message_transmitter(data: &[u8]) -> Result<MessageTransmitterState> {
-    let state: MessageTransmitterState = deserialize_exact(
+    let state: MessageTransmitterState = deserialize_prefix(
         data,
         &MESSAGE_TRANSMITTER_DISCRIMINATOR,
         CctpAdapterError::InvalidTransmitterState,
@@ -80,7 +66,7 @@ pub fn deserialize_message_transmitter(data: &[u8]) -> Result<MessageTransmitter
 /// Read a used-nonce receipt out of raw account bytes. Malformed bytes error
 /// as `NonceNotUsed` — either way the account fails to prove an executed mint.
 pub fn deserialize_used_nonce(data: &[u8]) -> Result<UsedNonce> {
-    deserialize_exact(
+    deserialize_prefix(
         data,
         &USED_NONCE_DISCRIMINATOR,
         CctpAdapterError::NonceNotUsed,
@@ -157,7 +143,7 @@ mod tests {
     }
 
     #[test]
-    fn transmitter_state_rejects_truncated_and_trailing_bytes() {
+    fn transmitter_state_rejects_truncated_bytes_and_accepts_added_fields() {
         let valid = state_bytes(&sample_state(1, 1));
         assert_eq!(
             deserialize_message_transmitter(&valid[..4]).unwrap_err(),
@@ -172,9 +158,10 @@ mod tests {
         let mut trailing = valid.clone();
         trailing.push(0);
         assert_eq!(
-            deserialize_message_transmitter(&trailing).unwrap_err(),
-            error!(CctpAdapterError::InvalidTransmitterState),
-            "trailing byte past the exact layout"
+            deserialize_message_transmitter(&trailing)
+                .unwrap()
+                .signature_threshold,
+            1
         );
     }
 
@@ -209,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    fn used_nonce_rejects_wrong_discriminator_truncated_and_trailing() {
+    fn used_nonce_rejects_wrong_discriminator_and_truncation_but_accepts_added_fields() {
         let valid = used_nonce_bytes(true);
 
         let mut wrong_disc = valid.clone();
@@ -224,9 +211,6 @@ mod tests {
         );
         let mut trailing = valid.clone();
         trailing.push(0);
-        assert_eq!(
-            deserialize_used_nonce(&trailing).unwrap_err(),
-            error!(CctpAdapterError::NonceNotUsed)
-        );
+        assert!(deserialize_used_nonce(&trailing).unwrap().is_used);
     }
 }

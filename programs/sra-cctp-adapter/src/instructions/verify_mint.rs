@@ -36,7 +36,7 @@ pub struct VerifyCctpMint<'info> {
     )]
     pub message_transmitter: UncheckedAccount<'info>,
     /// CHECK: per-nonce receipt PDA created by `receive_message`, pinned by
-    /// seeds + owner; proves the mint executed. Parsed exact-layout in-body.
+    /// seeds + owner; proves the mint executed.
     #[account(
         seeds = [b"used_nonce", nonce.as_ref()],
         bump,
