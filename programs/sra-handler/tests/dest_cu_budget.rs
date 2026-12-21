@@ -236,7 +236,7 @@ fn dest_finalize_execute_spl_under_cu_budget() {
 
     // verify is the separately-measured 2-IX leg, so it is setup here. The
     // recipient ATAs must exist so execute takes the heavy transfer path (a
-    // missing ATA would soft-fail with no transfers — a cheaper, unrepresentative
+    // missing ATA would hard-reject with no transfers — a cheaper, unrepresentative
     // measurement).
     send_ix(&mut svm, s.verify_ix(&payer.pubkey()), &payer, &[]).expect("verify (setup)");
     let recipient_atas: Vec<Pubkey> = recipients

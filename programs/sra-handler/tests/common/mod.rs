@@ -885,6 +885,18 @@ pub fn freeze_token_account(svm: &mut LiteSVM, ata: &Pubkey) {
         .expect("freeze token account should succeed");
 }
 
+pub fn thaw_token_account(svm: &mut LiteSVM, ata: &Pubkey) {
+    use litesvm_token::spl_token::state::AccountState;
+    use solana_program::program_pack::Pack;
+
+    let mut account = svm.get_account(ata).expect("token account exists");
+    let mut token = SplTokenAccount::unpack(&account.data).expect("initialized SPL token account");
+    token.state = AccountState::Initialized;
+    token.pack_into_slice(&mut account.data);
+    svm.set_account(*ata, account)
+        .expect("thaw token account should succeed");
+}
+
 pub fn create_mint(
     svm: &mut LiteSVM,
     payer: &Keypair,

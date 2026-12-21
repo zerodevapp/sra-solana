@@ -8,7 +8,7 @@
 //! engine paths live in `verified_cpi_actions.rs`.
 //!
 //! Failure model (EVM `try/catch` + atomicity parity): a bad recipient-ATA
-//! runtime state (missing / frozen) sets `ActionsFailed` and persists it with no
+//! runtime state (frozen) sets `ActionsFailed` and persists it with no
 //! partial transfers (validate-then-execute two-pass); a structural relayer
 //! error (wrong/missing accounts) hard-rejects, leaving the receipt `Finalized`;
 //! CU exhaustion aborts atomically, also leaving it `Finalized`.
@@ -167,6 +167,91 @@ fn reassigned_recipient_ata_soft_fails_until_owner_restored() {
     );
     assert_eq!(fetch_token_balance(&svm, &s.execution_vault), 0);
     assert_token_account(&svm, &recipient_ata, s.mint, recipient.pubkey(), AMOUNT);
+}
+
+#[test]
+fn execute_actions_missing_recipient_stays_finalized_until_executor_retries() {
+    let mut svm = setup_svm();
+    let recipient = Pubkey::new_unique();
+    let s = stage(&mut svm, vec![spl(recipient, 10_000)], AMOUNT);
+    let recipient_ata = derive_ata(&recipient, &s.mint);
+    let ix = execute_actions_ix(
+        &s.payer.pubkey(),
+        &s.route,
+        FILL_ID,
+        &s.mint,
+        &[recipient_ata],
+    );
+
+    let err = send_ix_expect_err(
+        &mut svm,
+        ix,
+        &s.payer,
+        &[],
+        "a missing recipient account must leave the fill executable",
+    );
+    assert_eq!(err, custom_error(SraError::ActionAccountMismatch));
+    assert_eq!(fetch_token_balance(&svm, &s.execution_vault), AMOUNT);
+    assert_eq!(status(&svm, &s.fill_receipt), ExecutionStatus::Finalized);
+    assert!(svm
+        .get_account(&recipient_ata)
+        .is_none_or(|a| a.data.is_empty()));
+
+    create_ata(&mut svm, &s.payer, &recipient, &s.mint);
+    let retry = execute_actions_ix(
+        &s.payer.pubkey(),
+        &s.route,
+        FILL_ID,
+        &s.mint,
+        &[recipient_ata],
+    );
+    send_ix(&mut svm, retry, &s.payer, &[]).expect("executor can retry after account creation");
+    assert_eq!(fetch_token_balance(&svm, &recipient_ata), AMOUNT);
+    assert_eq!(fetch_token_balance(&svm, &s.execution_vault), 0);
+    assert_eq!(
+        status(&svm, &s.fill_receipt),
+        ExecutionStatus::ActionsSucceeded
+    );
+}
+
+#[test]
+fn execute_actions_creates_missing_recipient_in_same_transaction() {
+    let mut svm = setup_svm();
+    let recipient = Pubkey::new_unique();
+    let s = stage(&mut svm, vec![spl(recipient, 10_000)], AMOUNT);
+    let recipient_ata = derive_ata(&recipient, &s.mint);
+    let create = anchor_spl::associated_token::spl_associated_token_account::instruction::create_associated_token_account_idempotent(
+        &s.payer.pubkey(),
+        &recipient,
+        &s.mint,
+        &anchor_spl::token::ID,
+    );
+    let execute = execute_actions_ix(
+        &s.payer.pubkey(),
+        &s.route,
+        FILL_ID,
+        &s.mint,
+        &[recipient_ata],
+    );
+    send_instructions(&mut svm, &[create.clone(), execute.clone()], &s.payer, &[])
+        .expect("idempotent account creation and execution succeed atomically");
+    assert_eq!(fetch_token_balance(&svm, &recipient_ata), AMOUNT);
+    assert_eq!(fetch_token_balance(&svm, &s.execution_vault), 0);
+    assert_eq!(
+        status(&svm, &s.fill_receipt),
+        ExecutionStatus::ActionsSucceeded
+    );
+
+    send_ix(&mut svm, create, &s.payer, &[]).expect("account creation remains idempotent");
+    let err = send_ix_expect_err(
+        &mut svm,
+        execute,
+        &s.payer,
+        &[],
+        "completed fill cannot execute again",
+    );
+    assert_eq!(err, custom_error(SraError::InvalidExecutionStatus));
+    assert_eq!(fetch_token_balance(&svm, &recipient_ata), AMOUNT);
 }
 
 #[test]
@@ -424,37 +509,6 @@ fn execute_actions_emits_actions_executed() {
 // --------------------------------------------------------------------------
 
 #[test]
-fn execute_actions_failure_sets_actions_failed_and_preserves_funds() {
-    let mut svm = setup_svm();
-    let recipient = Pubkey::new_unique();
-    let s = stage(&mut svm, vec![spl(recipient, 10_000)], AMOUNT);
-    // Recipient ATA intentionally NOT created.
-    let recipient_ata = derive_ata(&recipient, &s.mint);
-
-    let ix = execute_actions_ix(
-        &s.payer.pubkey(),
-        &s.route,
-        FILL_ID,
-        &s.mint,
-        &[recipient_ata],
-    );
-    // Returns Ok — the ActionsFailed status write must persist.
-    send_ix(&mut svm, ix, &s.payer, &[])
-        .expect("missing recipient ATA -> ActionsFailed, not abort");
-
-    assert_eq!(fetch_token_balance(&svm, &s.execution_vault), AMOUNT);
-    assert_eq!(
-        status(&svm, &s.fill_receipt),
-        ExecutionStatus::ActionsFailed
-    );
-    assert!(
-        svm.get_account(&recipient_ata)
-            .is_none_or(|a| a.data.is_empty()),
-        "recipient ATA was never created"
-    );
-}
-
-#[test]
 fn execute_actions_frozen_recipient_ata_sets_actions_failed() {
     let mut svm = setup_svm();
     let recipient = Pubkey::new_unique();
@@ -520,7 +574,8 @@ fn execute_actions_partial_failure_atomic() {
         AMOUNT,
     );
     let a1 = create_ata(&mut svm, &s.payer, &r1, &s.mint);
-    let a2 = derive_ata(&r2, &s.mint); // the middle action's ATA is missing
+    let a2 = create_ata(&mut svm, &s.payer, &r2, &s.mint);
+    freeze_token_account(&mut svm, &a2);
     let a3 = create_ata(&mut svm, &s.payer, &r3, &s.mint);
 
     let ix = execute_actions_ix(&s.payer.pubkey(), &s.route, FILL_ID, &s.mint, &[a1, a2, a3]);
@@ -541,7 +596,8 @@ fn execute_actions_emits_actions_failed() {
     let mut svm = setup_svm();
     let recipient = Pubkey::new_unique();
     let s = stage(&mut svm, vec![spl(recipient, 10_000)], AMOUNT);
-    let recipient_ata = derive_ata(&recipient, &s.mint); // not created
+    let recipient_ata = create_ata(&mut svm, &s.payer, &recipient, &s.mint);
+    freeze_token_account(&mut svm, &recipient_ata);
 
     let ix = execute_actions_ix(
         &s.payer.pubkey(),
