@@ -8,12 +8,10 @@
 //!   ed25519 signed-quote source is wired; oracle `min_out` is not yet executable
 //!   (and is refused at `create_route`).
 //!
-//! Failure model (two-pass validate-then-execute): a bad handler-pinned-account
-//! state (missing/frozen recipient/scratch/output ATA, frozen vault) → soft
-//! `ActionsFailed`, funds staged and owner-recoverable. A structural relayer error
-//! → hard reject, receipt stays `Finalized` (retryable). A post-CPI `min_out`
-//! shortfall or failing CPI → hard tx revert (Solana can't catch a CPI revert
-//! mid-action) — strictly more conservative than EVM's catch.
+//! Failure model (two-pass validate-then-execute): frozen token accounts soft-fail
+//! to `ActionsFailed`, leaving funds staged for owner recovery. Missing committed
+//! accounts and structural errors hard-reject, leaving the receipt `Finalized`.
+//! A post-CPI `min_out` shortfall or failing CPI hard-reverts the transaction.
 //!
 //! The validate-plan-execute core is `run_committed_actions`, shared with `retry_actions`.
 
@@ -238,6 +236,7 @@ pub(crate) fn run_committed_actions<'info>(
                     info.key() == expected && info.is_writable && !info.is_signer,
                     SraError::ActionAccountMismatch
                 );
+                require!(!info.data_is_empty(), SraError::ActionAccountMismatch);
                 if source_frozen
                     || !token_account_usable(info, &token_program, &expected_mint, recipient)
                 {
@@ -352,6 +351,10 @@ pub(crate) fn run_committed_actions<'info>(
                 // Soft-fail on handler-pinned-account state (recoverable), like SplTransfer.
                 let scratch_info = fixed_slot(slots, account_template, FixedRole::Source)?;
                 let dest_info = fixed_slot(slots, account_template, FixedRole::Destination)?;
+                require!(
+                    !scratch_info.data_is_empty() && !dest_info.data_is_empty(),
+                    SraError::ActionAccountMismatch
+                );
                 let scratch_ok = scratch_account_usable(
                     scratch_info,
                     &token_program,

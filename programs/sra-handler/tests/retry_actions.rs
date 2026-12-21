@@ -89,24 +89,13 @@ fn stage(
 fn retry_actions_after_fix_succeeds() {
     let mut svm = setup_svm();
     let recipient = Pubkey::new_unique();
-    // Finalized so the first execute_actions can run and soft-fail for real.
     let s = stage(
         &mut svm,
         vec![spl(recipient, 10_000)],
         AMOUNT,
-        ExecutionStatus::Finalized,
+        ExecutionStatus::ActionsFailed,
     );
 
-    // First execution soft-fails: the recipient ATA does not exist yet.
-    let missing = derive_ata(&recipient, &s.mint);
-    let exec = execute_actions_ix(&s.payer.pubkey(), &s.route, FILL_ID, &s.mint, &[missing]);
-    send_ix(&mut svm, exec, &s.payer, &[]).expect("missing ATA -> ActionsFailed");
-    assert_eq!(
-        status(&svm, &s.fill_receipt),
-        ExecutionStatus::ActionsFailed
-    );
-
-    // Fix: create the recipient ATA, then the owner retries.
     let recipient_ata = create_ata(&mut svm, &s.payer, &recipient, &s.mint);
     let retry = retry_actions_ix(
         &s.owner.pubkey(),
@@ -243,13 +232,17 @@ fn retry_actions_still_failing_stays_actions_failed() {
         AMOUNT,
         ExecutionStatus::ActionsFailed,
     );
-    // The recipient ATA is still missing — the underlying problem is unfixed.
     let missing = derive_ata(&recipient, &s.mint);
 
     let retry = retry_actions_ix(&s.owner.pubkey(), &s.route, FILL_ID, &s.mint, &[missing]);
-    // Returns Ok; the status stays ActionsFailed and can be retried again later.
-    send_ix(&mut svm, retry, &s.payer, &[&s.owner])
-        .expect("still-missing ATA -> stays ActionsFailed");
+    let err = send_ix_expect_err(
+        &mut svm,
+        retry,
+        &s.payer,
+        &[&s.owner],
+        "still-missing ATA rejects without changing status",
+    );
+    assert_eq!(err, custom_error(SraError::ActionAccountMismatch));
 
     assert_eq!(fetch_token_balance(&svm, &s.execution_vault), AMOUNT);
     assert_eq!(

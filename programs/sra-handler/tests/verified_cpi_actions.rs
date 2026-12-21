@@ -1041,7 +1041,7 @@ fn verified_cpi_missing_quote_rejected() {
 // --------------------------------------------------------------------------
 
 #[test]
-fn verified_cpi_quote_precedes_missing_destination_soft_failure() {
+fn verified_cpi_quote_precedes_missing_destination_rejection() {
     let mut svm = setup_svm();
     let quoter = Keypair::new();
     let s = stage(
@@ -1068,19 +1068,77 @@ fn verified_cpi_quote_precedes_missing_destination_soft_failure() {
         exec(),
         &s.payer,
         &[],
-        "missing signed quote rejected before pinned-account soft failure",
+        "missing signed quote rejected before destination validation",
     );
     assert_eq!(err, custom_error_at(0, SraError::InvalidPriceSignature));
     assert_eq!(fetch_token_balance(&svm, &s.execution_vault), VAULT);
     assert_eq!(status(&svm, &s.fill_receipt), ExecutionStatus::Finalized);
 
     let ed_ix = ed25519_quote_ix(&quoter, &s.quote_message(VAULT, 1_000_000, expiry));
-    send_instructions(&mut svm, &[ed_ix, exec()], &s.payer, &[])
-        .expect("missing destination ATA -> ActionsFailed, not abort");
+    let err = send_instructions_expect_err(&mut svm, &[ed_ix, exec()], &s.payer, &[]);
+    assert_eq!(err, custom_error_at(1, SraError::ActionAccountMismatch));
     assert_eq!(fetch_token_balance(&svm, &s.execution_vault), VAULT);
+    assert_eq!(status(&svm, &s.fill_receipt), ExecutionStatus::Finalized);
+    assert!(svm
+        .get_account(&s.destination)
+        .is_none_or(|a| a.data.is_empty()));
+
+    create_ata(&mut svm, &s.payer, &s.owner.pubkey(), &s.output_mint);
+    let ed_ix = ed25519_quote_ix(&quoter, &s.quote_message(VAULT, 1_000_000, expiry));
+    send_instructions(&mut svm, &[ed_ix, exec()], &s.payer, &[])
+        .expect("executor retries after output account creation");
+    assert_eq!(fetch_token_balance(&svm, &s.destination), 1_000_000);
+    assert_eq!(fetch_token_balance(&svm, &s.execution_vault), 0);
     assert_eq!(
         status(&svm, &s.fill_receipt),
-        ExecutionStatus::ActionsFailed
+        ExecutionStatus::ActionsSucceeded
+    );
+}
+
+#[test]
+fn verified_cpi_missing_scratch_rejects_then_executes_after_recreation() {
+    let mut svm = setup_svm();
+    let quoter = Keypair::new();
+    let s = stage(
+        &mut svm,
+        &quoter,
+        OutKind::Legacy,
+        |input, output, program, q| vec![verified_cpi(input, output, program, 10_000, signed(q))],
+        true,
+    );
+    svm.set_account(s.scratch, solana_account::Account::default())
+        .expect("remove empty scratch account");
+    let expiry = now(&svm) + 3_600;
+    let quote = ed25519_quote_ix(&quoter, &s.quote_message(VAULT, 1_000_000, expiry));
+    let execute = execute_actions_ix_full(
+        &s.payer.pubkey(),
+        &s.route,
+        FILL_ID,
+        vec![runtime(swap_data(VAULT, 1_000_000), 1_000_000, expiry)],
+        &s.input_mint,
+        s.verified_metas(s.destination),
+    );
+    let err =
+        send_instructions_expect_err(&mut svm, &[quote.clone(), execute.clone()], &s.payer, &[]);
+    assert_eq!(err, custom_error_at(1, SraError::ActionAccountMismatch));
+    assert_eq!(fetch_token_balance(&svm, &s.execution_vault), VAULT);
+    assert_eq!(fetch_token_balance(&svm, &s.destination), 0);
+    assert_eq!(status(&svm, &s.fill_receipt), ExecutionStatus::Finalized);
+
+    let create = anchor_spl::associated_token::spl_associated_token_account::instruction::create_associated_token_account_idempotent(
+        &s.payer.pubkey(),
+        &s.scratch_authority,
+        &s.input_mint,
+        &TOKEN_PROGRAM_ID,
+    );
+    send_instructions(&mut svm, &[create, quote, execute], &s.payer, &[])
+        .expect("executor recreates scratch and completes the fill");
+    assert_eq!(fetch_token_balance(&svm, &s.execution_vault), 0);
+    assert_eq!(fetch_token_balance(&svm, &s.scratch), 0);
+    assert_eq!(fetch_token_balance(&svm, &s.destination), 1_000_000);
+    assert_eq!(
+        status(&svm, &s.fill_receipt),
+        ExecutionStatus::ActionsSucceeded
     );
 }
 

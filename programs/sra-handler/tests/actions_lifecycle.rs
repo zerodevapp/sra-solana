@@ -22,7 +22,7 @@
 //! that leaves the receipt `Finalized` (re-executable) — not a soft `ActionsFailed`
 //! — because Solana cannot catch a CPI/post-condition failure mid-action (strictly
 //! more conservative than EVM's catch). Only a recoverable per-account problem (a
-//! missing/frozen recipient or destination ATA) is the soft `ActionsFailed` that
+//! frozen recipient or destination ATA) is the soft `ActionsFailed` that
 //! `retry_actions` fixes. `retry_actions` itself has no EVM analogue — EVM runs
 //! actions inline in `onFill`; on Solana it is a native artifact of the decoupled
 //! finalize→execute split, reusing the same (parity-verified) execution path.
@@ -169,15 +169,21 @@ fn lifecycle_finalize_execute_fail_retry_fail_recover() {
     let cfg = spl_config(recipient);
     let f = create_route_and_finalize(&mut svm, &payer, &owner, mint, cfg.clone(), [0x01; 32]);
 
-    // execute_actions with the recipient ATA missing -> soft fail (no transfer).
-    let missing = derive_ata(&recipient, &mint);
+    let recipient_ata = create_ata(&mut svm, &payer, &recipient, &mint);
+    freeze_token_account(&mut svm, &recipient_ata);
     send_ix(
         &mut svm,
-        execute_actions_ix(&payer.pubkey(), &f.route, f.fill_id, &mint, &[missing]),
+        execute_actions_ix(
+            &payer.pubkey(),
+            &f.route,
+            f.fill_id,
+            &mint,
+            &[recipient_ata],
+        ),
         &payer,
         &[],
     )
-    .expect("missing recipient ATA -> ActionsFailed (soft, returns Ok)");
+    .expect("frozen recipient ATA -> ActionsFailed");
     assert_eq!(
         status(&svm, &f.fill_receipt),
         ExecutionStatus::ActionsFailed
@@ -188,7 +194,13 @@ fn lifecycle_finalize_execute_fail_retry_fail_recover() {
     // Finalized); the only forward op is retry_actions (or recover_funds).
     let reexec = send_ix_expect_err(
         &mut svm,
-        execute_actions_ix(&payer.pubkey(), &f.route, f.fill_id, &mint, &[missing]),
+        execute_actions_ix(
+            &payer.pubkey(),
+            &f.route,
+            f.fill_id,
+            &mint,
+            &[recipient_ata],
+        ),
         &payer,
         &[],
         "execute_actions on an ActionsFailed receipt must reject",
@@ -199,14 +211,19 @@ fn lifecycle_finalize_execute_fail_retry_fail_recover() {
         ExecutionStatus::ActionsFailed
     );
 
-    // retry while the ATA is still missing -> stays ActionsFailed (retryable).
     send_ix(
         &mut svm,
-        retry_actions_ix(&owner.pubkey(), &f.route, f.fill_id, &mint, &[missing]),
+        retry_actions_ix(
+            &owner.pubkey(),
+            &f.route,
+            f.fill_id,
+            &mint,
+            &[recipient_ata],
+        ),
         &payer,
         &[&owner],
     )
-    .expect("still-missing ATA -> stays ActionsFailed");
+    .expect("still-frozen ATA -> stays ActionsFailed");
     assert_eq!(
         status(&svm, &f.fill_receipt),
         ExecutionStatus::ActionsFailed
@@ -273,21 +290,27 @@ fn lifecycle_finalize_execute_fail_retry_succeed_terminal() {
     let cfg = spl_config(recipient);
     let f = create_route_and_finalize(&mut svm, &payer, &owner, mint, cfg.clone(), [0x03; 32]);
 
-    let missing = derive_ata(&recipient, &mint);
+    let recipient_ata = create_ata(&mut svm, &payer, &recipient, &mint);
+    freeze_token_account(&mut svm, &recipient_ata);
     send_ix(
         &mut svm,
-        execute_actions_ix(&payer.pubkey(), &f.route, f.fill_id, &mint, &[missing]),
+        execute_actions_ix(
+            &payer.pubkey(),
+            &f.route,
+            f.fill_id,
+            &mint,
+            &[recipient_ata],
+        ),
         &payer,
         &[],
     )
-    .expect("missing recipient ATA -> ActionsFailed");
+    .expect("frozen recipient ATA -> ActionsFailed");
     assert_eq!(
         status(&svm, &f.fill_receipt),
         ExecutionStatus::ActionsFailed
     );
 
-    // Fix the out-of-band problem, then the owner retries.
-    let recipient_ata = create_ata(&mut svm, &payer, &recipient, &mint);
+    thaw_token_account(&mut svm, &recipient_ata);
     send_ix(
         &mut svm,
         retry_actions_ix(
@@ -695,9 +718,7 @@ fn lifecycle_verified_cpi_below_min_out_reverts_then_reexecutes() {
 }
 
 #[test]
-fn lifecycle_verified_cpi_missing_destination_soft_fail_retry_succeed() {
-    // The genuine VerifiedCpi soft-fail path: a missing destination ATA is a
-    // recoverable per-account problem -> ActionsFailed; create it, retry -> succeed.
+fn lifecycle_verified_cpi_missing_destination_rejects_then_executor_succeeds() {
     let mut svm = setup_svm();
     let quoter = Keypair::new();
     let v = stage_verified(&mut svm, &quoter, false, [0x0A; 32]);
@@ -712,30 +733,34 @@ fn lifecycle_verified_cpi_missing_destination_soft_fail_retry_succeed() {
         &v.input_mint,
         v.verified_metas(v.destination),
     );
-    send_instructions(&mut svm, &[ed_ix, exec], &v.payer, &[])
-        .expect("missing destination ATA -> ActionsFailed (soft)");
+    let err = send_instructions_expect_err(&mut svm, &[ed_ix, exec], &v.payer, &[]);
     assert_eq!(
-        status(&svm, &v.f.fill_receipt),
-        ExecutionStatus::ActionsFailed
+        err,
+        solana_transaction_error::TransactionError::InstructionError(
+            1,
+            solana_instruction_error::InstructionError::Custom(
+                SraError::ActionAccountMismatch.into()
+            )
+        )
     );
+    assert_eq!(status(&svm, &v.f.fill_receipt), ExecutionStatus::Finalized);
     assert_eq!(fetch_token_balance(&svm, &v.f.execution_vault), AMOUNT);
 
-    // Fix the destination ATA out-of-band, then the owner retries.
     create_ata(&mut svm, &v.payer, &v.owner.pubkey(), &v.output_mint);
     let out_amount = 3_000_000;
     let min_out = 2_900_000;
     let expiry2 = now(&svm) + 3_600;
     let ed_retry = ed25519_quote_ix(&quoter, &v.quote_message(0, AMOUNT, min_out, expiry2));
-    let retry = retry_actions_ix_full(
-        &v.owner.pubkey(),
+    let retry = execute_actions_ix_full(
+        &v.payer.pubkey(),
         &v.f.route,
         v.f.fill_id,
         vec![runtime(swap_data(AMOUNT, out_amount), min_out, expiry2)],
         &v.input_mint,
         v.verified_metas(v.destination),
     );
-    send_instructions(&mut svm, &[ed_retry, retry], &v.payer, &[&v.owner])
-        .expect("retry after creating the destination ATA -> ActionsSucceeded");
+    send_instructions(&mut svm, &[ed_retry, retry], &v.payer, &[])
+        .expect("executor succeeds after creating the destination ATA");
 
     assert_eq!(fetch_token_balance(&svm, &v.destination), out_amount);
     assert_eq!(fetch_token_balance(&svm, &v.f.execution_vault), 0);
