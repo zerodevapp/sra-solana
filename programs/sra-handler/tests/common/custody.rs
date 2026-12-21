@@ -37,6 +37,25 @@ pub fn create_token_account(
     account.pubkey()
 }
 
+pub fn set_legacy_token_owner(
+    svm: &mut LiteSVM,
+    payer: &Keypair,
+    current_owner: &Keypair,
+    token_account: &Pubkey,
+    new_owner: &Pubkey,
+) {
+    let instruction = anchor_spl::token::spl_token::instruction::set_authority(
+        &TOKEN_PROGRAM_ID,
+        token_account,
+        Some(new_owner),
+        anchor_spl::token::spl_token::instruction::AuthorityType::AccountOwner,
+        &current_owner.pubkey(),
+        &[],
+    )
+    .expect("set token-account owner instruction");
+    send_ix(svm, instruction, payer, &[current_owner]).expect("set token-account owner");
+}
+
 pub type TxResult = Result<(), Box<litesvm::types::FailedTransactionMetadata>>;
 
 pub fn accounts_snapshot(

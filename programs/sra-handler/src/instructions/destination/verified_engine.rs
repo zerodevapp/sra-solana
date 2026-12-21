@@ -357,16 +357,14 @@ fn token_amount(info: &AccountInfo, token_program: &Pubkey) -> Result<u64> {
         .ok_or(error!(SraError::ScratchNotEmpty))
 }
 
-/// Whether `info` is a usable destination for `mint` under `token_program`:
-/// initialized, right mint, not frozen. A bad state soft-fails (recoverable),
-/// it does not abort.
 pub(crate) fn token_account_usable(
     info: &AccountInfo,
     token_program: &Pubkey,
     mint: &Pubkey,
+    authority: &Pubkey,
 ) -> bool {
     match token_account(info, token_program) {
-        Some(t) => t.mint == *mint && t.state != AccountState::Frozen,
+        Some(t) => t.mint == *mint && t.owner == *authority && t.state != AccountState::Frozen,
         None => false,
     }
 }
