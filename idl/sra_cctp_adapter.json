@@ -789,7 +789,7 @@
         {
           "name": "used_nonce",
           "docs": [
-            "seeds + owner; proves the mint executed. Parsed exact-layout in-body."
+            "seeds + owner; proves the mint executed."
           ],
           "pda": {
             "seeds": [
