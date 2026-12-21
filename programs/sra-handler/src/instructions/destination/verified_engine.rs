@@ -19,6 +19,7 @@
 use anchor_lang::prelude::*;
 use anchor_spl::token::{transfer_checked, TransferChecked};
 use anchor_spl::token_2022::spl_token_2022::extension::default_account_state::DefaultAccountState;
+use anchor_spl::token_2022::spl_token_2022::extension::transfer_fee::TransferFeeConfig;
 use anchor_spl::token_2022::spl_token_2022::extension::{
     BaseStateWithExtensions, ExtensionType, StateWithExtensions,
 };
@@ -428,8 +429,19 @@ fn mint_data_is_permissioned(data: &[u8]) -> Result<bool> {
                     return Ok(true);
                 }
             }
-            ExtensionType::TransferFeeConfig
-            | ExtensionType::MintCloseAuthority
+            ExtensionType::TransferFeeConfig => {
+                let fee = mint
+                    .get_extension::<TransferFeeConfig>()
+                    .map_err(|_| error!(SraError::ActionAccountMismatch))?;
+                if Option::<Pubkey>::from(fee.transfer_fee_config_authority).is_some()
+                    || fee.older_transfer_fee.transfer_fee_basis_points
+                        != fee.newer_transfer_fee.transfer_fee_basis_points
+                    || fee.older_transfer_fee.maximum_fee != fee.newer_transfer_fee.maximum_fee
+                {
+                    return Ok(true);
+                }
+            }
+            ExtensionType::MintCloseAuthority
             | ExtensionType::ConfidentialTransferMint
             | ExtensionType::InterestBearingConfig
             | ExtensionType::ConfidentialTransferFeeConfig
@@ -671,9 +683,11 @@ mod tests {
 
     // ---- mint_is_permissioned (Token-2022 output policy) ----
 
+    use anchor_spl::token_2022::spl_token_2022::extension::mint_close_authority::MintCloseAuthority;
     use anchor_spl::token_2022::spl_token_2022::extension::non_transferable::NonTransferable;
     use anchor_spl::token_2022::spl_token_2022::extension::pausable::PausableConfig;
     use anchor_spl::token_2022::spl_token_2022::extension::permanent_delegate::PermanentDelegate;
+    use anchor_spl::token_2022::spl_token_2022::extension::transfer_fee::TransferFeeConfig;
     use anchor_spl::token_2022::spl_token_2022::extension::transfer_hook::TransferHook;
     use anchor_spl::token_2022::spl_token_2022::extension::{
         BaseStateWithExtensionsMut, StateWithExtensionsMut,
@@ -713,6 +727,55 @@ mod tests {
     fn extensionless_mint_with_freeze_authority_is_permissioned() {
         let data = packed_mint(&[], |m| {
             m.base.freeze_authority = COption::Some(Pubkey::new_unique());
+        });
+        assert!(mint_data_is_permissioned(&data).unwrap());
+    }
+
+    #[test]
+    fn mutable_transfer_fee_is_permissioned() {
+        let data = packed_mint(&[ExtensionType::TransferFeeConfig], |mint| {
+            let fee = mint.init_extension::<TransferFeeConfig>(true).unwrap();
+            fee.transfer_fee_config_authority = Some(Pubkey::new_unique()).try_into().unwrap();
+        });
+        assert!(mint_data_is_permissioned(&data).unwrap());
+    }
+
+    #[test]
+    fn scheduled_transfer_fee_is_permissioned_after_authority_revocation() {
+        let data = packed_mint(&[ExtensionType::TransferFeeConfig], |mint| {
+            let fee = mint.init_extension::<TransferFeeConfig>(true).unwrap();
+            fee.newer_transfer_fee.transfer_fee_basis_points = 10_000u16.into();
+        });
+        assert!(mint_data_is_permissioned(&data).unwrap());
+    }
+
+    #[test]
+    fn scheduled_transfer_fee_cap_is_permissioned_after_authority_revocation() {
+        let data = packed_mint(&[ExtensionType::TransferFeeConfig], |mint| {
+            let fee = mint.init_extension::<TransferFeeConfig>(true).unwrap();
+            fee.newer_transfer_fee.maximum_fee = 1_000_000u64.into();
+        });
+        assert!(mint_data_is_permissioned(&data).unwrap());
+    }
+
+    #[test]
+    fn fixed_transfer_fee_is_not_permissioned() {
+        let data = packed_mint(&[ExtensionType::TransferFeeConfig], |mint| {
+            let fee = mint.init_extension::<TransferFeeConfig>(true).unwrap();
+            fee.withdraw_withheld_authority = Some(Pubkey::new_unique()).try_into().unwrap();
+            fee.older_transfer_fee.transfer_fee_basis_points = 100u16.into();
+            fee.newer_transfer_fee.transfer_fee_basis_points = 100u16.into();
+            fee.older_transfer_fee.maximum_fee = 1_000_000u64.into();
+            fee.newer_transfer_fee.maximum_fee = 1_000_000u64.into();
+        });
+        assert!(!mint_data_is_permissioned(&data).unwrap());
+    }
+
+    #[test]
+    fn freeze_authority_with_extension_is_permissioned() {
+        let data = packed_mint(&[ExtensionType::MintCloseAuthority], |mint| {
+            mint.base.freeze_authority = COption::Some(Pubkey::new_unique());
+            mint.init_extension::<MintCloseAuthority>(true).unwrap();
         });
         assert!(mint_data_is_permissioned(&data).unwrap());
     }
