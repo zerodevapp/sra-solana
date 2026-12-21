@@ -1265,7 +1265,17 @@ fn verified_cpi_transfer_fee_output_uses_post_fee_balance() {
             fee_bps: 100, // 1%
             max_fee: 1_000_000_000,
         },
-        |input, output, program, q| vec![verified_cpi(input, output, program, 10_000, signed(q))],
+        |input, output, program, q| {
+            let mut action = verified_cpi(input, output, program, 10_000, signed(q));
+            if let SolanaAction::VerifiedCpi {
+                allow_permissioned_output,
+                ..
+            } = &mut action
+            {
+                *allow_permissioned_output = true;
+            }
+            vec![action]
+        },
         true,
     );
 
@@ -1295,6 +1305,37 @@ fn verified_cpi_transfer_fee_output_uses_post_fee_balance() {
     );
 }
 
+#[test]
+fn verified_cpi_mutable_transfer_fee_requires_optin() {
+    let mut svm = setup_svm();
+    let quoter = Keypair::new();
+    let s = stage(
+        &mut svm,
+        &quoter,
+        OutKind::Token2022Fee {
+            fee_bps: 100,
+            max_fee: 1_000_000_000,
+        },
+        |input, output, program, q| vec![verified_cpi(input, output, program, 10_000, signed(q))],
+        true,
+    );
+    let expiry = now(&svm) + 3_600;
+    let ed_ix = ed25519_quote_ix(&quoter, &s.quote_message(VAULT, 990_000, expiry));
+    let exec = execute_actions_ix_full(
+        &s.payer.pubkey(),
+        &s.route,
+        FILL_ID,
+        vec![runtime(swap_data(VAULT, 1_000_000), 990_000, expiry)],
+        &s.input_mint,
+        s.verified_metas(s.destination),
+    );
+    let err = send_instructions_expect_err(&mut svm, &[ed_ix, exec], &s.payer, &[]);
+    assert_eq!(err, exec_error(SraError::PermissionedOutputNotAllowed));
+    assert_eq!(fetch_token_balance(&svm, &s.execution_vault), VAULT);
+    assert_eq!(fetch_token_balance(&svm, &s.destination), 0);
+    assert_eq!(status(&svm, &s.fill_receipt), ExecutionStatus::Finalized);
+}
+
 /// The gate compares the **post-fee** delta to `min_out`: a quote at the nominal
 /// (pre-fee) output is not met once the fee is withheld → revert, funds safe.
 #[test]
@@ -1308,7 +1349,17 @@ fn verified_cpi_transfer_fee_min_out_against_post_fee_reverts() {
             fee_bps: 100,
             max_fee: 1_000_000_000,
         },
-        |input, output, program, q| vec![verified_cpi(input, output, program, 10_000, signed(q))],
+        |input, output, program, q| {
+            let mut action = verified_cpi(input, output, program, 10_000, signed(q));
+            if let SolanaAction::VerifiedCpi {
+                allow_permissioned_output,
+                ..
+            } = &mut action
+            {
+                *allow_permissioned_output = true;
+            }
+            vec![action]
+        },
         true,
     );
 
