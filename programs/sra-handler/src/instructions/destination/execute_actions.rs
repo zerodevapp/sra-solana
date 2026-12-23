@@ -254,6 +254,7 @@ pub(crate) fn run_committed_actions<'info>(
                 program_id,
                 input_mint,
                 input_bps,
+                max_inner_data_len,
                 account_template,
                 output_mint,
                 min_out,
@@ -326,6 +327,10 @@ pub(crate) fn run_committed_actions<'info>(
                 let runtime = verified_runtimes
                     .get(runtime_index)
                     .ok_or(SraError::ActionAccountMismatch)?;
+                require!(
+                    runtime.inner_data.len() <= usize::from(*max_inner_data_len),
+                    SraError::RuntimeDataTooLarge
+                );
                 runtime_index += 1;
 
                 // Verify the authorized, unexpired signed quote (hard reject).

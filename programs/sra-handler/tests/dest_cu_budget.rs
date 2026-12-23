@@ -289,6 +289,7 @@ fn dest_finalize_execute_verified_cpi_under_cu_budget() {
         program_id: mock_swap::ID,
         input_mint,
         input_bps: 10_000,
+        max_inner_data_len: 256,
         account_template: mock_swap_template(),
         output_mint,
         min_out: MinOut::SignedQuote {

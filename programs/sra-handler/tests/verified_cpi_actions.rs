@@ -77,6 +77,7 @@ fn verified_cpi(
         program_id: mock_swap::ID,
         input_mint,
         input_bps,
+        max_inner_data_len: 256,
         account_template: mock_swap_template_for_output_program(output_token_program),
         output_mint,
         min_out,
@@ -453,9 +454,24 @@ fn split_runtimes(expiry: i64) -> Vec<VerifiedCpiRuntime> {
 fn verified_cpi_swap_succeeds() {
     let mut svm = setup_svm();
     let quoter = Keypair::new();
-    let s = staged_single(&mut svm, &quoter);
-
     let out_amount = 3_000_000;
+    let s = stage(
+        &mut svm,
+        &quoter,
+        OutKind::Legacy,
+        |input, output, program, q| {
+            let mut action = verified_cpi(input, output, program, 10_000, signed(q));
+            if let SolanaAction::VerifiedCpi {
+                max_inner_data_len, ..
+            } = &mut action
+            {
+                *max_inner_data_len = swap_data(VAULT, out_amount).len() as u16;
+            }
+            vec![action]
+        },
+        true,
+    );
+
     let min_out = 2_900_000;
     let expiry = now(&svm) + 3_600;
     let ed_ix = ed25519_quote_ix(&quoter, &s.quote_message(VAULT, min_out, expiry));
@@ -481,6 +497,77 @@ fn verified_cpi_swap_succeeds() {
         status(&svm, &s.fill_receipt),
         ExecutionStatus::ActionsSucceeded
     );
+}
+
+#[test]
+fn runtime_budget_rejects_execute_and_retry_and_owner_recovers() {
+    let mut svm = setup_svm();
+    let quoter = Keypair::new();
+    let s = staged_single(&mut svm, &quoter);
+    let expiry = now(&svm) + 3_600;
+    let min_out = 2_900_000;
+    let mut data = swap_data(VAULT, 3_000_000);
+    data.resize(257, 0);
+    let runtime = runtime(data, min_out, expiry);
+
+    let quote = ed25519_quote_ix(&quoter, &s.quote_message(VAULT, min_out, expiry));
+    let execute = execute_actions_ix_full(
+        &s.payer.pubkey(),
+        &s.route,
+        FILL_ID,
+        vec![runtime.clone()],
+        &s.input_mint,
+        s.verified_metas(s.destination),
+    );
+    let err = send_instructions_expect_err(&mut svm, &[quote, execute], &s.payer, &[]);
+    assert_eq!(err, exec_error(SraError::RuntimeDataTooLarge));
+    assert_eq!(status(&svm, &s.fill_receipt), ExecutionStatus::Finalized);
+    assert_eq!(fetch_token_balance(&svm, &s.execution_vault), VAULT);
+    assert_eq!(fetch_token_balance(&svm, &s.scratch), 0);
+    assert_eq!(fetch_token_balance(&svm, &s.destination), 0);
+    assert_eq!(fetch_token_balance(&svm, &s.pool_input), 0);
+    assert_eq!(fetch_token_balance(&svm, &s.pool_output), POOL_LIQUIDITY);
+
+    seed_fill_receipt_with_status(
+        &mut svm,
+        &s.route,
+        FILL_ID,
+        VAULT,
+        ExecutionStatus::ActionsFailed,
+    );
+    let quote = ed25519_quote_ix(&quoter, &s.quote_message(VAULT, min_out, expiry));
+    let retry = retry_actions_ix_full(
+        &s.owner.pubkey(),
+        &s.route,
+        FILL_ID,
+        vec![runtime],
+        &s.input_mint,
+        s.verified_metas(s.destination),
+    );
+    let err = send_instructions_expect_err(&mut svm, &[quote, retry], &s.payer, &[&s.owner]);
+    assert_eq!(err, exec_error(SraError::RuntimeDataTooLarge));
+    assert_eq!(
+        status(&svm, &s.fill_receipt),
+        ExecutionStatus::ActionsFailed
+    );
+    assert_eq!(fetch_token_balance(&svm, &s.execution_vault), VAULT);
+    assert_eq!(fetch_token_balance(&svm, &s.scratch), 0);
+    assert_eq!(fetch_token_balance(&svm, &s.destination), 0);
+    assert_eq!(fetch_token_balance(&svm, &s.pool_input), 0);
+    assert_eq!(fetch_token_balance(&svm, &s.pool_output), POOL_LIQUIDITY);
+
+    let owner_ata = create_ata(&mut svm, &s.payer, &s.owner.pubkey(), &s.input_mint);
+    let recover = recover_funds_ix(
+        &s.owner.pubkey(),
+        &s.route,
+        &FILL_ID,
+        &s.input_mint,
+        &owner_ata,
+    );
+    send_ix(&mut svm, recover, &s.payer, &[&s.owner]).unwrap();
+    assert_eq!(status(&svm, &s.fill_receipt), ExecutionStatus::Recovered);
+    assert_eq!(fetch_token_balance(&svm, &s.execution_vault), 0);
+    assert_eq!(fetch_token_balance(&svm, &owner_ata), VAULT);
 }
 
 #[test]
@@ -1452,6 +1539,7 @@ fn assert_output_succeeds(out_kind: OutKind, allow_permissioned_output: bool) {
                 program_id: mock_swap::ID,
                 input_mint: input,
                 input_bps: 10_000,
+                max_inner_data_len: 256,
                 account_template: mock_swap_template_for_output_program(program),
                 output_mint: output,
                 min_out: signed(q),

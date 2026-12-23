@@ -31,6 +31,7 @@ pub enum SolanaAction {
         input_mint: Pubkey,
         /// Basis points of the finalized fill amount moved into the scratch source.
         input_bps: u16,
+        max_inner_data_len: u16,
         account_template: AccountTemplate,
         /// Fungible token the engine balance-diffs. Passed read-only: the inner call cannot mint it.
         output_mint: Pubkey,
@@ -143,10 +144,7 @@ mod tests {
 
     #[test]
     fn solana_action_init_space_covers_verified_cpi() {
-        // InitSpace reserves the larger variant. VerifiedCpi = 32 program_id
-        // + 32 input_mint + 2 input_bps + 68 account_template + 32 output_mint
-        // + 35 min_out + 1 allow_permissioned_output = 202; enum disc (1) + 202.
-        assert_eq!(SolanaAction::INIT_SPACE, 203);
+        assert_eq!(SolanaAction::INIT_SPACE, 205);
     }
 
     fn sample_verified_cpi() -> SolanaAction {
@@ -154,6 +152,7 @@ mod tests {
             program_id: Pubkey::new_unique(),
             input_mint: Pubkey::new_unique(),
             input_bps: 10_000,
+            max_inner_data_len: 256,
             account_template: AccountTemplate {
                 slots: vec![
                     SlotRole::Fixed(FixedRole::SigningAuthority),
@@ -191,12 +190,7 @@ mod tests {
 
     #[test]
     fn solana_sra_route_init_space() {
-        // 32 owner + 8 source_chain_id + 32 expected_mint
-        // + 4 + (4 * 203) action_config + 32 salt
-        // + 4 + (32 * 8) allowed_adapters
-        // + 4 + (32 * 8) allowed_executors + 1 paused + 1 bump
-        // = 32 + 8 + 32 + (4 + 812) + 32 + 260 + 260 + 1 + 1 = 1442
-        assert_eq!(SolanaSraRoute::INIT_SPACE, 1442);
+        assert_eq!(SolanaSraRoute::INIT_SPACE, 1450);
     }
 
     #[test]
