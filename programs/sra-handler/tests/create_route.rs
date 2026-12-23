@@ -620,6 +620,7 @@ fn verified_cpi_action(
         program_id: mock_swap::ID,
         input_mint,
         input_bps,
+        max_inner_data_len: 256,
         account_template,
         output_mint: Pubkey::new_unique(),
         min_out: MinOut::SignedQuote {
@@ -627,6 +628,121 @@ fn verified_cpi_action(
         },
         allow_permissioned_output: false,
     }
+}
+
+#[test]
+fn create_route_runtime_budget_exact_fit_and_one_byte_over() {
+    let mut svm = setup_svm();
+    let payer = funded_keypair(&mut svm, 10 * SOL);
+    let owner = funded_keypair(&mut svm, SOL);
+    let mint = create_mint(&mut svm, &payer, &payer.pubkey(), 6);
+
+    let mut template = mock_swap_template();
+    template.slots.truncate(5);
+    template.slots.resize(32, SlotRole::Free);
+    let mut action = verified_cpi_action(mint, 10_000, template);
+    if let SolanaAction::VerifiedCpi {
+        max_inner_data_len, ..
+    } = &mut action
+    {
+        *max_inner_data_len = 2_286;
+    }
+    let mut params = sample_create_route_params(mint, [41; 32]);
+    params.action_config = vec![action];
+    let over_hash = route_config_hash_for(&owner.pubkey(), &params);
+    let (over_route, _) = derive_route_pda(&owner.pubkey(), &over_hash, &params.salt);
+    let (over_authority, _) = derive_execution_authority_pda(&over_route);
+    let over_vault = derive_ata(&over_authority, &mint);
+    let ix = create_route_ix(
+        &payer.pubkey(),
+        &owner.pubkey(),
+        params.clone(),
+        &[ADAPTER_PROGRAM_ID],
+    );
+    let err = send_ix(&mut svm, ix, &payer, &[&owner]).unwrap_err().err;
+    assert_eq!(err, custom_error(SraError::ExecutionTransactionTooLarge));
+    assert!(svm.get_account(&over_route).is_none());
+    assert!(svm.get_account(&over_vault).is_none());
+
+    if let SolanaAction::VerifiedCpi {
+        max_inner_data_len, ..
+    } = &mut params.action_config[0]
+    {
+        *max_inner_data_len = 2_285;
+    }
+    let exact_hash = route_config_hash_for(&owner.pubkey(), &params);
+    let (exact_route, _) = derive_route_pda(&owner.pubkey(), &exact_hash, &params.salt);
+    assert_ne!(over_route, exact_route);
+    let ix = create_route_ix(
+        &payer.pubkey(),
+        &owner.pubkey(),
+        params.clone(),
+        &[ADAPTER_PROGRAM_ID],
+    );
+    send_ix(&mut svm, ix, &payer, &[&owner]).unwrap();
+    assert_eq!(
+        fetch_route(&svm, &exact_route).action_config,
+        params.action_config
+    );
+}
+
+#[test]
+fn create_route_four_actions_at_address_limit() {
+    let mut svm = setup_svm();
+    let payer = funded_keypair(&mut svm, 10 * SOL);
+    let owner = funded_keypair(&mut svm, SOL);
+    let mint = create_mint(&mut svm, &payer, &payer.pubkey(), 6);
+
+    let actions = [15, 15, 15, 15]
+        .into_iter()
+        .enumerate()
+        .map(|(i, len)| {
+            let mut template = mock_swap_template();
+            template.slots.truncate(5);
+            template.slots.resize(len, SlotRole::Free);
+            let mut action = verified_cpi_action(mint, 2_500, template);
+            if let SolanaAction::VerifiedCpi {
+                max_inner_data_len, ..
+            } = &mut action
+            {
+                *max_inner_data_len = if i < 2 { 190 } else { 189 };
+            }
+            action
+        })
+        .collect();
+    let mut params = sample_create_route_params(mint, [42; 32]);
+    params.action_config = actions;
+    let hash = route_config_hash_for(&owner.pubkey(), &params);
+    let (route, _) = derive_route_pda(&owner.pubkey(), &hash, &params.salt);
+    let ix = create_route_ix(
+        &payer.pubkey(),
+        &owner.pubkey(),
+        params.clone(),
+        &[ADAPTER_PROGRAM_ID],
+    );
+    send_ix(&mut svm, ix, &payer, &[&owner]).unwrap();
+    assert_eq!(
+        fetch_route(&svm, &route).action_config,
+        params.action_config
+    );
+
+    if let SolanaAction::VerifiedCpi {
+        account_template, ..
+    } = &mut params.action_config[2]
+    {
+        account_template.slots.push(SlotRole::Free);
+    }
+    let over_hash = route_config_hash_for(&owner.pubkey(), &params);
+    let (over_route, _) = derive_route_pda(&owner.pubkey(), &over_hash, &params.salt);
+    let ix = create_route_ix(
+        &payer.pubkey(),
+        &owner.pubkey(),
+        params,
+        &[ADAPTER_PROGRAM_ID],
+    );
+    let err = send_ix(&mut svm, ix, &payer, &[&owner]).unwrap_err().err;
+    assert_eq!(err, custom_error(SraError::ExecutionTransactionTooLarge));
+    assert!(svm.get_account(&over_route).is_none());
 }
 
 #[test]

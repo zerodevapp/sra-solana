@@ -444,6 +444,7 @@ fn execute_actions_legacy_oracle_min_out_hard_rejects_recoverable() {
         program_id: Pubkey::new_unique(),
         input_mint: mint,
         input_bps: 10_000,
+        max_inner_data_len: 256,
         account_template: AccountTemplate { slots: vec![] },
         output_mint: Pubkey::new_unique(),
         min_out: MinOut::Oracle {

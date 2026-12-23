@@ -8,10 +8,9 @@
 
 use anchor_lang::prelude::*;
 
-use crate::constants::{
-    BPS_DENOMINATOR, MAX_ACTION_IDXS, MAX_ROUTE_TEMPLATE_SLOTS, MAX_TEMPLATE_SLOTS,
-};
+use crate::constants::{BPS_DENOMINATOR, MAX_ACTION_IDXS, MAX_TEMPLATE_SLOTS};
 use crate::errors::SraError;
+use crate::quote::SIGNED_QUOTE_MESSAGE_LEN;
 use crate::types::SolanaAction;
 
 /// Ordered account-slot policy for a `VerifiedCpi`'s inner instruction. Slot
@@ -65,6 +64,65 @@ impl AccountTemplate {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExecutionEnvelope {
+    pub addresses: usize,
+    pub bytes: usize,
+}
+
+pub fn execution_envelope(actions: &[SolanaAction]) -> ExecutionEnvelope {
+    let mut addresses = 9;
+    let mut action_accounts = 0;
+    let mut verified_count = 0;
+    let mut max_runtime_data = 0;
+
+    for action in actions {
+        match action {
+            SolanaAction::SplTransfer { .. } => {
+                addresses += 1;
+                action_accounts += 1;
+            }
+            SolanaAction::VerifiedCpi {
+                account_template,
+                max_inner_data_len,
+                ..
+            } => {
+                let accounts = 1 + account_template.slots.len();
+                let free_accounts = account_template
+                    .slots
+                    .iter()
+                    .filter(|slot| matches!(slot, SlotRole::Free))
+                    .count();
+                addresses += 3 + free_accounts;
+                action_accounts += accounts;
+                verified_count += 1;
+                max_runtime_data += usize::from(*max_inner_data_len);
+            }
+        }
+    }
+
+    if verified_count > 0 {
+        addresses += 3;
+    }
+
+    let bytes = 1
+        + 64
+        + 41
+        + 8
+        + addresses * 32
+        + (1 + verified_count) * 4
+        + 8
+        + action_accounts
+        + 8
+        + 32
+        + 4
+        + verified_count * (4 + 8 + 8)
+        + max_runtime_data
+        + verified_count * (2 + 14 + 32 + 64 + SIGNED_QUOTE_MESSAGE_LEN);
+
+    ExecutionEnvelope { addresses, bytes }
+}
+
 /// Validates a route's committed action list — the single fail-fast gate before
 /// the list is folded into the route's identity hash at `create_route`.
 ///
@@ -77,7 +135,6 @@ pub fn validate_action_config(actions: &[SolanaAction]) -> Result<()> {
         SraError::TooManyActionIdxs
     );
 
-    let mut route_template_slots = 0;
     // u32 sum of ≤ MAX_ACTION_IDXS u16 values cannot overflow.
     let mut total_bps: u32 = 0;
     for action in actions {
@@ -113,7 +170,6 @@ pub fn validate_action_config(actions: &[SolanaAction]) -> Result<()> {
                     account_template.slots.len() <= MAX_TEMPLATE_SLOTS,
                     SraError::TooManyTemplateSlots
                 );
-                route_template_slots += account_template.slots.len();
                 // Pin the value-bearing slots so a relayer can't redirect funds,
                 // and the output mint so the handler reads its program/extensions
                 // from a committed account.
@@ -144,9 +200,10 @@ pub fn validate_action_config(actions: &[SolanaAction]) -> Result<()> {
         total_bps == BPS_DENOMINATOR as u32,
         SraError::InvalidActionBpsSum
     );
+    let envelope = execution_envelope(actions);
     require!(
-        route_template_slots <= MAX_ROUTE_TEMPLATE_SLOTS,
-        SraError::TooManyTemplateSlots
+        envelope.addresses <= 64 && envelope.bytes <= 4_096,
+        SraError::ExecutionTransactionTooLarge
     );
 
     Ok(())
@@ -154,7 +211,7 @@ pub fn validate_action_config(actions: &[SolanaAction]) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use crate::constants::{MAX_ROUTE_TEMPLATE_SLOTS, MAX_TEMPLATE_SLOTS};
+    use crate::constants::MAX_TEMPLATE_SLOTS;
     use crate::errors::SraError;
     use crate::types::{
         validate_action_config, AccountTemplate, FixedRole, MinOut, SlotRole, SolanaAction,
@@ -179,6 +236,7 @@ mod tests {
             program_id: Pubkey::new_unique(),
             input_mint: Pubkey::new_unique(),
             input_bps: 10_000,
+            max_inner_data_len: 256,
             account_template: full_template(),
             output_mint: Pubkey::new_unique(),
             min_out: MinOut::SignedQuote {
@@ -451,17 +509,17 @@ mod tests {
     }
 
     #[test]
-    fn validate_action_config_route_template_slots_over_budget_rejected() {
-        let actions = verified_cpis_with_route_slots(MAX_ROUTE_TEMPLATE_SLOTS + 1);
+    fn validate_action_config_route_exceeds_address_limit() {
+        let actions = verified_cpis_with_route_slots(2 * MAX_TEMPLATE_SLOTS);
         assert_eq!(
             validate_action_config(&actions).unwrap_err(),
-            SraError::TooManyTemplateSlots.into()
+            SraError::ExecutionTransactionTooLarge.into()
         );
     }
 
     #[test]
-    fn validate_action_config_route_template_slots_at_budget_accepted() {
-        let actions = verified_cpis_with_route_slots(MAX_ROUTE_TEMPLATE_SLOTS);
+    fn validate_action_config_route_above_old_slot_cap_accepted() {
+        let actions = verified_cpis_with_route_slots(43);
         assert!(validate_action_config(&actions).is_ok());
     }
 
@@ -500,6 +558,7 @@ mod tests {
             program_id: Pubkey::new_unique(),
             input_mint: Pubkey::new_unique(),
             input_bps: 10_000,
+            max_inner_data_len: 256,
             account_template: AccountTemplate {
                 slots: slots.to_vec(),
             },
