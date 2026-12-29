@@ -1,5 +1,7 @@
 mod common;
 
+use anchor_lang::InstructionData;
+use anchor_spl::token::ID as TOKEN_PROGRAM_ID;
 use common::*;
 use solana_hash::Hash;
 use solana_instruction::{AccountMeta, Instruction};
@@ -12,10 +14,13 @@ use solana_pubkey::Pubkey;
 use solana_signer::Signer;
 use solana_transaction::versioned::VersionedTransaction;
 use sra_common::{
-    constants::{MAX_ACTION_IDXS, MAX_ROUTE_TEMPLATE_SLOTS, MAX_TEMPLATE_SLOTS},
+    constants::{MAX_ACTION_IDXS, MAX_TEMPLATE_SLOTS},
     errors::SraError,
     quote::{action_context_hash, signed_quote_message},
-    types::{validate_action_config, AccountTemplate, FixedRole, MinOut, SlotRole, SolanaAction},
+    types::{
+        execution_envelope, validate_action_config, AccountTemplate, FixedRole, MinOut, SlotRole,
+        SolanaAction,
+    },
 };
 
 const AMOUNT: u64 = 1_000_000;
@@ -26,6 +31,7 @@ const EXPIRY: i64 = 1_900_000_000;
 const VAULT: u64 = 4_000_000;
 const MIN_OUT: u64 = 2_900_000;
 const INNER_DATA_LEN: usize = 256;
+const OLD_TEMPLATE_SLOT_LIMIT: usize = 42;
 
 struct Dest {
     payer: Keypair,
@@ -123,21 +129,38 @@ fn verified_cpi_ixs(d: &Dest, template_lens: &[usize]) -> (Vec<Instruction>, Vec
         let program_id = Pubkey::new_unique();
         let output_mint = Pubkey::new_unique();
         let quoter = Keypair::new();
+        let account_template = template(len);
+        let (scratch_authority, _) = derive_scratch_authority_pda(&d.route);
+        let scratch = derive_ata(&scratch_authority, &d.mint);
+        let destination = derive_ata(&d.owner.pubkey(), &output_mint);
+        metas.push(AccountMeta::new_readonly(program_id, false));
+        for slot in &account_template.slots {
+            let (key, writable) = match slot {
+                SlotRole::Fixed(FixedRole::TokenProgram) => (TOKEN_PROGRAM_ID, false),
+                SlotRole::Fixed(FixedRole::SigningAuthority) => (scratch_authority, false),
+                SlotRole::Fixed(FixedRole::Source) => (scratch, true),
+                SlotRole::Fixed(FixedRole::Destination) => (destination, true),
+                SlotRole::Fixed(FixedRole::OutputMint) => (output_mint, false),
+                SlotRole::Free => (Pubkey::new_unique(), true),
+            };
+            metas.push(if writable {
+                AccountMeta::new(key, false)
+            } else {
+                AccountMeta::new_readonly(key, false)
+            });
+        }
         action_config.push(SolanaAction::VerifiedCpi {
             program_id,
             input_mint: d.mint,
             input_bps: BPS_TOTAL / template_lens.len() as u16,
-            account_template: template(len),
+            max_inner_data_len: 256,
+            account_template,
             output_mint,
             min_out: MinOut::SignedQuote {
                 quoter: quoter.pubkey(),
             },
             allow_permissioned_output: false,
         });
-        metas.push(AccountMeta::new_readonly(program_id, false));
-        for _ in 0..len {
-            metas.push(AccountMeta::new(Pubkey::new_unique(), false));
-        }
         runtimes.push(runtime(vec![0u8; INNER_DATA_LEN], MIN_OUT, EXPIRY));
 
         let context_hash = action_context_hash(&d.route, &FILL_ID, i as u8);
@@ -164,6 +187,57 @@ fn build_dest_v1_transaction(
 ) -> VersionedTransaction {
     build_v1_transaction(&d.payer, signers, ixs, Hash::default(), DEFAULT_V1_CONFIG)
         .expect("build destination v1 transaction")
+}
+
+fn with_runtime_lengths(ixs: &[Instruction], lengths: &[usize]) -> Vec<Instruction> {
+    let mut ixs = ixs.to_vec();
+    ixs.last_mut().unwrap().data = sra_handler::instruction::ExecuteActions {
+        fill_id: FILL_ID,
+        verified_runtimes: lengths
+            .iter()
+            .map(|len| runtime(vec![0u8; *len], MIN_OUT, EXPIRY))
+            .collect(),
+    }
+    .data();
+    ixs
+}
+
+fn build_retry_v1_transaction(
+    d: &Dest,
+    execute_ixs: &[Instruction],
+    lengths: &[usize],
+) -> VersionedTransaction {
+    let remaining = execute_ixs.last().unwrap().accounts[8..].to_vec();
+    let retry = retry_actions_ix_full(
+        &d.owner.pubkey(),
+        &d.route,
+        FILL_ID,
+        lengths
+            .iter()
+            .map(|len| runtime(vec![0u8; *len], MIN_OUT, EXPIRY))
+            .collect(),
+        &d.mint,
+        remaining,
+    );
+    let mut ixs = execute_ixs.to_vec();
+    *ixs.last_mut().unwrap() = retry;
+    build_v1_transaction(&d.owner, &[], &ixs, Hash::default(), DEFAULT_V1_CONFIG)
+        .expect("build retry v1 transaction")
+}
+
+fn with_budgets(actions: &[SolanaAction], budgets: &[u16]) -> Vec<SolanaAction> {
+    let mut actions = actions.to_vec();
+    let mut budgets = budgets.iter();
+    for action in &mut actions {
+        if let SolanaAction::VerifiedCpi {
+            max_inner_data_len, ..
+        } = action
+        {
+            *max_inner_data_len = *budgets.next().unwrap();
+        }
+    }
+    assert!(budgets.next().is_none());
+    actions
 }
 
 fn assert_v1_shape(
@@ -214,7 +288,7 @@ fn dest_single_verified_cpi_v1_size() {
     let (ixs, _) = verified_cpi_ixs(&d, &[MAX_TEMPLATE_SLOTS]);
     let transaction = build_dest_v1_transaction(&d, &ixs, &[]);
 
-    assert_v1_shape("dest single VerifiedCpi v1", &transaction, 2_099, 43);
+    assert_v1_shape("dest single VerifiedCpi v1", &transaction, 2_067, 42);
 }
 
 #[test]
@@ -227,25 +301,146 @@ fn dest_finalize_plus_single_verified_cpi_v1_size() {
     assert_v1_shape(
         "dest finalize+single VerifiedCpi v1",
         &transaction,
-        2_313,
-        47,
+        2_281,
+        46,
     );
 }
 
 #[test]
-fn dest_route_template_slot_budget_v1_size() {
+fn dest_old_42_slot_shape_v1_size() {
     let d = dest();
-    let mut lens = [MAX_ROUTE_TEMPLATE_SLOTS / MAX_ACTION_IDXS; MAX_ACTION_IDXS];
-    lens[0] += MAX_ROUTE_TEMPLATE_SLOTS % MAX_ACTION_IDXS;
+    let mut lens = [OLD_TEMPLATE_SLOT_LIMIT / MAX_ACTION_IDXS; MAX_ACTION_IDXS];
+    lens[0] += OLD_TEMPLATE_SLOT_LIMIT % MAX_ACTION_IDXS;
     let (ixs, action_config) = verified_cpi_ixs(&d, &lens);
-    validate_action_config(&action_config).expect("route at the template-slot budget");
+    validate_action_config(&action_config).expect("42-slot route with 256-byte budgets");
     let transaction = build_dest_v1_transaction(&d, &ixs, &[]);
 
     assert_v1_shape(
-        "dest four VerifiedCpi at the route template-slot budget v1",
+        "dest four VerifiedCpi with 42 slots and 256-byte budgets v1",
         &transaction,
-        4_088,
-        56,
+        3_768,
+        46,
+    );
+}
+
+#[test]
+fn oversized_required_runtime_rejected_before_route_creation() {
+    let d = dest();
+    let mut lens = [OLD_TEMPLATE_SLOT_LIMIT / MAX_ACTION_IDXS; MAX_ACTION_IDXS];
+    lens[0] += OLD_TEMPLATE_SLOT_LIMIT % MAX_ACTION_IDXS;
+    let (ixs, actions) = verified_cpi_ixs(&d, &lens);
+    let actions = with_budgets(&actions, &[339, 338, 338, 338]);
+    assert_eq!(execution_envelope(&actions).bytes, 4_097);
+    assert_eq!(
+        validate_action_config(&actions).unwrap_err(),
+        SraError::ExecutionTransactionTooLarge.into()
+    );
+    let ixs = with_runtime_lengths(&ixs, &[339, 338, 338, 338]);
+    let error =
+        build_v1_transaction(&d.payer, &[], &ixs, Hash::default(), DEFAULT_V1_CONFIG).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "v1 transaction is 4097 bytes; maximum is 4096"
+    );
+}
+
+#[test]
+fn destination_payload_exact_fit_v1() {
+    let d = dest();
+    let (ixs, actions) = verified_cpi_ixs(&d, &[12, 10, 10, 10]);
+    let exact_actions = with_budgets(&actions, &[338, 338, 338, 338]);
+    validate_action_config(&exact_actions).unwrap();
+    assert_eq!(execution_envelope(&exact_actions).bytes, 4_096);
+    let exact_ixs = with_runtime_lengths(&ixs, &[338, 338, 338, 338]);
+    let exact = build_dest_v1_transaction(&d, &exact_ixs, &[]);
+    assert_v1_shape("execute exact fit", &exact, 4_096, 46);
+
+    let retry_tx = build_retry_v1_transaction(&d, &exact_ixs, &[338, 338, 338, 338]);
+    assert_v1_shape("retry exact fit", &retry_tx, 4_096, 46);
+}
+
+#[test]
+fn destination_max_inline_addresses_v1() {
+    let d = dest();
+    let (ixs, actions) = verified_cpi_ixs(&d, &[15, 15, 15, 15]);
+    let actions = with_budgets(&actions, &[190, 190, 189, 189]);
+    validate_action_config(&actions).unwrap();
+    assert_eq!(execution_envelope(&actions).addresses, 64);
+    assert_eq!(execution_envelope(&actions).bytes, 4_096);
+    let ixs = with_runtime_lengths(&ixs, &[190, 190, 189, 189]);
+    let transaction = build_dest_v1_transaction(&d, &ixs, &[]);
+    assert_v1_shape("four actions at the address limit", &transaction, 4_096, 64);
+
+    let retry_tx = build_retry_v1_transaction(&d, &ixs, &[190, 190, 189, 189]);
+    assert_v1_shape("retry at the address limit", &retry_tx, 4_096, 64);
+
+    let (ixs, actions) = verified_cpi_ixs(&d, &[16, 15, 15, 15]);
+    let actions = with_budgets(&actions, &[0, 0, 0, 0]);
+    assert_eq!(execution_envelope(&actions).addresses, 65);
+    assert_eq!(
+        validate_action_config(&actions).unwrap_err(),
+        SraError::ExecutionTransactionTooLarge.into()
+    );
+    let ixs = with_runtime_lengths(&ixs, &[0, 0, 0, 0]);
+    let message =
+        compile_v1_message(&d.payer.pubkey(), &ixs, Hash::default(), DEFAULT_V1_CONFIG).unwrap();
+    assert_eq!(message.account_keys.len(), 65);
+    assert_eq!(message.validate(), Err(MessageError::TooManyAddresses));
+}
+
+#[test]
+fn destination_single_action_large_payload_v1() {
+    let d = dest();
+    let (ixs, actions) = verified_cpi_ixs(&d, &[MAX_TEMPLATE_SLOTS]);
+    let exact_actions = with_budgets(&actions, &[2_285]);
+    validate_action_config(&exact_actions).unwrap();
+    assert_eq!(execution_envelope(&exact_actions).bytes, 4_096);
+    let exact_ixs = with_runtime_lengths(&ixs, &[2_285]);
+    let transaction = build_dest_v1_transaction(&d, &exact_ixs, &[]);
+    assert_v1_shape("single action large payload", &transaction, 4_096, 42);
+
+    let over_ixs = with_runtime_lengths(&ixs, &[2_286]);
+    let over_actions = with_budgets(&actions, &[2_286]);
+    assert_eq!(
+        validate_action_config(&over_actions).unwrap_err(),
+        SraError::ExecutionTransactionTooLarge.into()
+    );
+    let error = build_v1_transaction(&d.payer, &[], &over_ixs, Hash::default(), DEFAULT_V1_CONFIG)
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "v1 transaction is 4097 bytes; maximum is 4096"
+    );
+}
+
+#[test]
+fn destination_mixed_actions_exact_fit_v1() {
+    let d = dest();
+    let (mut ixs, mut actions) = verified_cpi_ixs(&d, &[MAX_TEMPLATE_SLOTS]);
+    if let SolanaAction::VerifiedCpi { input_bps, .. } = &mut actions[0] {
+        *input_bps = 5_000;
+    }
+    let recipient = Pubkey::new_unique();
+    actions.push(SolanaAction::SplTransfer {
+        recipient,
+        amount_bps: 5_000,
+    });
+    ixs.last_mut()
+        .unwrap()
+        .accounts
+        .push(AccountMeta::new(derive_ata(&recipient, &d.mint), false));
+
+    let exact_actions = with_budgets(&actions, &[2_252]);
+    validate_action_config(&exact_actions).unwrap();
+    assert_eq!(execution_envelope(&exact_actions).bytes, 4_096);
+    let exact_ixs = with_runtime_lengths(&ixs, &[2_252]);
+    let transaction = build_dest_v1_transaction(&d, &exact_ixs, &[]);
+    assert_v1_shape("mixed actions exact fit", &transaction, 4_096, 43);
+
+    let over_actions = with_budgets(&actions, &[2_253]);
+    assert_eq!(
+        validate_action_config(&over_actions).unwrap_err(),
+        SraError::ExecutionTransactionTooLarge.into()
     );
 }
 
@@ -255,7 +450,7 @@ fn dest_max_verified_cpi_v1_exceeds_limits() {
     let (ixs, action_config) = verified_cpi_ixs(&d, &[MAX_TEMPLATE_SLOTS; MAX_ACTION_IDXS]);
     assert_eq!(
         validate_action_config(&action_config).unwrap_err(),
-        SraError::TooManyTemplateSlots.into()
+        SraError::ExecutionTransactionTooLarge.into()
     );
     let message = compile_v1_message(&d.payer.pubkey(), &ixs, Hash::default(), DEFAULT_V1_CONFIG)
         .expect("compile maximum VerifiedCpi v1 message");
@@ -266,8 +461,8 @@ fn dest_max_verified_cpi_v1_exceeds_limits() {
     let size = serialized_v1_len(&transaction);
 
     println!("dest four VerifiedCpi v1: {size} bytes, {accounts} accounts");
-    assert_eq!(size, 6_926);
-    assert_eq!(accounts, 142);
+    assert_eq!(size, 6_606);
+    assert_eq!(accounts, 132);
     assert_eq!(message.validate(), Err(MessageError::TooManyAddresses));
     assert!(size > MAX_TRANSACTION_SIZE);
 }

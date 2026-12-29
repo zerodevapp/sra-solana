@@ -107,7 +107,7 @@ pub enum SraError {
     #[msg("Action config field is invalid (zero key or template missing a required fixed slot)")]
     InvalidActionConfig,
 
-    #[msg("VerifiedCpi account templates exceed the per-action or per-route slot maximum")]
+    #[msg("VerifiedCpi account template exceeds the per-action slot maximum")]
     TooManyTemplateSlots,
 
     #[msg("Adapter already present in the allowlist")]
@@ -191,4 +191,10 @@ pub enum SraError {
 
     #[msg("The route's expected mint requires fill-scoped recovery")]
     ProtectedExpectedMint,
+
+    #[msg("Declared route execution exceeds native v1 transaction limits")]
+    ExecutionTransactionTooLarge,
+
+    #[msg("Verified-CPI runtime data exceeds its committed per-action maximum")]
+    RuntimeDataTooLarge,
 }

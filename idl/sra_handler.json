@@ -4620,6 +4620,10 @@
                 "type": "u16"
               },
               {
+                "name": "max_inner_data_len",
+                "type": "u16"
+              },
+              {
                 "name": "account_template",
                 "type": {
                   "defined": {

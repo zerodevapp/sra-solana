@@ -783,6 +783,7 @@ fn the_route_signs_whatever_its_action_list_and_allow_list_history() {
             program_id: mock_swap::ID,
             input_mint: mint,
             input_bps: 6_000,
+            max_inner_data_len: 256,
             account_template: mock_swap_template(),
             output_mint,
             min_out: MinOut::SignedQuote {
